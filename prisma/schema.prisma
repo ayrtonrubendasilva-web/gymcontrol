@@ -1,0 +1,221 @@
+// ─────────────────────────────────────────────────────────────
+// GYMCONTROL - Esquema de base de datos (PostgreSQL)
+// ─────────────────────────────────────────────────────────────
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Roles de acceso ──────────────────────────────────────────
+enum Role {
+  ADMIN
+  TEACHER
+  MEMBER
+}
+
+// Estado real de la cuenta (la "baja" es INACTIVE).
+// "Por vencer" / "Vencido" se calculan a partir de periodEnd.
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum PaymentStatus {
+  PAID // Pagado
+  PENDING // Pendiente
+  PENDING_CONFIRMATION // Pendiente de confirmación (efectivo / otra billetera)
+  OVERDUE // Vencido
+  REJECTED // Rechazado
+}
+
+enum PaymentMethod {
+  MERCADO_PAGO
+  CASH
+  OTHER_WALLET
+}
+
+enum AttendanceMethod {
+  QR
+  MANUAL
+}
+
+// ── Usuario (socios, profesores y administradores) ──────────
+// El "usuario" de acceso es el celular; el PIN es secreto, se guarda hasheado
+// y es modificable (se fuerza su cambio en el primer ingreso).
+model User {
+  id        Int        @id @default(autoincrement())
+  phone     String     @unique
+  pinHash   String
+  role      Role
+  name      String
+  dni       String     @unique
+  status    UserStatus @default(ACTIVE)
+
+  // Perfil de socio
+  planId      Int?
+  plan        Plan?    @relation(fields: [planId], references: [id], onDelete: SetNull)
+  joinedAt    String? // fecha de alta (YYYY-MM-DD)
+  periodStart String? // inicio del plan actual (YYYY-MM-DD)
+  periodEnd   String? // vencimiento del plan actual (YYYY-MM-DD)
+
+  // Perfil de profesor
+  specialty String?
+
+  // Rutina asignada (socios)
+  routineId Int?
+  routine   Routine? @relation(fields: [routineId], references: [id], onDelete: SetNull)
+
+  // Seguridad de acceso
+  loginAttempts Int       @default(0)
+  lockedUntil   DateTime?
+  mustChangePin Boolean   @default(false) // obliga a cambiar el PIN en el primer ingreso
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customRoutineDays MemberRoutineDay[]
+  payments          Payment[]
+  attendances       Attendance[]
+  evaluations       Evaluation[]
+  announcements     Announcement[] @relation("AnnouncementAuthor")
+
+  @@index([role])
+  @@index([status])
+}
+
+// ── Planes ───────────────────────────────────────────────────
+model Plan {
+  id           Int      @id @default(autoincrement())
+  name         String   @unique
+  price        Decimal  @db.Decimal(10, 2)
+  durationDays Int      @default(30)
+  desc         String?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  users User[]
+}
+
+// ── Rutinas (plantillas con ejercicios por día) ─────────────
+model Routine {
+  id        Int          @id @default(autoincrement())
+  name      String       @unique
+  desc      String?
+  days      RoutineDay[]
+  users     User[]
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+}
+
+model RoutineDay {
+  id        Int        @id @default(autoincrement())
+  routineId Int
+  routine   Routine    @relation(fields: [routineId], references: [id], onDelete: Cascade)
+  day       String // Lunes..Domingo
+  exercises Exercise[]
+
+  @@unique([routineId, day])
+}
+
+model Exercise {
+  id           Int        @id @default(autoincrement())
+  routineDayId Int
+  routineDay   RoutineDay @relation(fields: [routineDayId], references: [id], onDelete: Cascade)
+  name         String
+  sets         String
+  reps         String
+  restSeconds  Int
+  order        Int        @default(0)
+}
+
+// ── Rutina personalizada de un socio (por día) ──────────────
+model MemberRoutineDay {
+  id        Int              @id @default(autoincrement())
+  userId    Int
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  day       String
+  exercises MemberExercise[]
+
+  @@unique([userId, day])
+}
+
+model MemberExercise {
+  id                 Int             @id @default(autoincrement())
+  memberRoutineDayId Int
+  memberRoutineDay   MemberRoutineDay @relation(fields: [memberRoutineDayId], references: [id], onDelete: Cascade)
+  name               String
+  sets               String
+  reps               String
+  restSeconds        Int
+  order              Int             @default(0)
+}
+
+// ── Cobros / pagos ───────────────────────────────────────────
+model Payment {
+  id        Int           @id @default(autoincrement())
+  userId    Int
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount    Decimal       @db.Decimal(10, 2)
+  date      String // fecha del cobro (YYYY-MM-DD)
+  method    PaymentMethod
+  status    PaymentStatus
+  note      String?
+  cycles    Int           @default(1) // cantidad de cuotas abonadas
+  credited  Boolean       @default(false) // si ya acreditó días (evita duplicar)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([date])
+}
+
+// ── Asistencias ──────────────────────────────────────────────
+model Attendance {
+  id        Int              @id @default(autoincrement())
+  userId    Int
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date      String // YYYY-MM-DD
+  time      String // HH:MM
+  method    AttendanceMethod
+  createdAt DateTime         @default(now())
+
+  @@unique([userId, date]) // un solo ingreso por socio y día
+  @@index([date])
+}
+
+// ── Evaluaciones ─────────────────────────────────────────────
+model Evaluation {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date      String
+  weight    Float?
+  height    Float?
+  bodyFat   Float?
+  waist     Float?
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ── Comunicados (solo los crea el administrador) ────────────
+model Announcement {
+  id        Int      @id @default(autoincrement())
+  title     String
+  text      String
+  audience  String // "all" | "expired" | "plan:<name>" | "member:<id>"
+  authorId  Int
+  author    User     @relation("AnnouncementAuthor", fields: [authorId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
