@@ -35,6 +35,8 @@ app.use(
         imgSrc: ["'self'", "data:", "blob:"],
         scriptSrc: ["'self'"],
         connectSrc: ["'self'"],
+        // La app se sirve por HTTP (sin TLS); no forzar el upgrade a HTTPS.
+        upgradeInsecureRequests: null,
       },
     },
   }),
