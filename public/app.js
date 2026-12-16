@@ -577,37 +577,51 @@ PAGES.teachers = teachersPage;
 function paymentsPage() {
   const paid = state.payments.filter((p) => p.status === "PAID");
   const pending = state.payments.filter((p) => p.status === "PENDING_CONFIRMATION");
-  const overdue = state.payments.filter((p) => p.status === "OVERDUE");
+  const dueMembers = state.members.filter((m) => m.membershipStatus === "Vencido");
+  const dueAmount = dueMembers.reduce((a, m) => a + Number(planOf(m)?.price || 0), 0);
+  const memberStatuses = ["Activo", "Por vencer", "Vencido", "Inactivo"];
   return (
-    heading("Finanzas", "Cobros y vencimientos", "Registrá, confirmá y seguí los pagos", '<button class="btn primary" data-modal="payment">+ Registrar cobro</button>') +
-    `<div class="stats-grid">${stat("Cobrado", money(paid.reduce((a, p) => a + p.amount, 0)), `${paid.length} operaciones`, "↗", "positive")}${stat("Pendientes", money(pending.reduce((a, p) => a + p.amount, 0)), `${pending.length} pagos`, "◷", "warning")}${stat("Vencidos", money(overdue.reduce((a, p) => a + p.amount, 0)), `${overdue.length} cuotas`, "!", "negative")}</div>` +
-    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="payment-search" placeholder="⌕  Buscar socio o DNI..."><div class="filters"><select class="select" id="payment-status"><option value="">Todos</option>${Object.entries(PAY_STATUS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Importe</th><th>Fecha</th><th>Vencimiento</th><th>Método</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="payments-body">${paymentRows(state.payments)}</tbody></table></div></div>` +
-    `<div class="card table-card" style="margin-top:17px"><div class="table-toolbar"><h3 style="margin:0">Historial de cobros</h3><div class="filters"><input class="search" id="history-dni" placeholder="Filtrar por DNI"><input class="input" type="date" id="history-from"><input class="input" type="date" id="history-to"><button class="btn small" data-action="history-clear">Limpiar</button></div></div><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Socio</th><th>DNI</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody id="history-body">${paymentRows(state.payments, true)}</tbody></table></div></div>`
+    heading("Finanzas", "Cobros y vencimientos", "Todos los socios, su próximo cobro y vencimiento", '<button class="btn primary" data-modal="payment">+ Registrar cobro</button>') +
+    `<div class="stats-grid">${stat("Cobrado", money(paid.reduce((a, p) => a + p.amount, 0)), `${paid.length} operaciones`, "↗", "positive")}${stat("Pendientes", money(pending.reduce((a, p) => a + p.amount, 0)), `${pending.length} pagos`, "◷", "warning")}${stat("Vencidos", money(dueAmount), `${dueMembers.length} socios`, "!", "negative")}</div>` +
+    `<div class="card table-card">
+      <div class="table-toolbar">
+        <div>
+          <h3 style="margin:0 0 4px">Socios y próximos vencimientos</h3>
+          <p class="subtext" style="margin:0">El importe es el próximo cobro al vencer el plan (1 cuota).</p>
+        </div>
+        <div class="filters">
+          <input class="search" id="payment-search" placeholder="⌕  Buscar por nombre, DNI o celular..." />
+          <select class="select" id="payment-status"><option value="">Todos los estados</option>${memberStatuses.map((s) => `<option value="${s}">${s}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Próximo cobro</th><th>Vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="payments-body">${paymentMemberRows(state.members)}</tbody></table></div>
+    </div>` +
+    `<div class="card table-card" style="margin-top:17px"><div class="table-toolbar"><h3 style="margin:0">Historial de cobros</h3><div class="filters"><input class="search" id="history-dni" placeholder="Filtrar por DNI"><input class="input" type="date" id="history-from"><input class="input" type="date" id="history-to"><button class="btn small" data-action="history-clear">Limpiar</button></div></div><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Socio</th><th>DNI</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody id="history-body">${paymentHistoryRows(state.payments)}</tbody></table></div></div>`
   );
 }
 
-function paymentRows(payments, history) {
-  const planLabel = (p) => {
-    const m = state.members.find((x) => x.id === p.userId);
-    return m?.planName || "—";
-  };
-  const dueLabel = (p) => {
-    const m = state.members.find((x) => x.id === p.userId);
-    return fmtDate(m?.periodEnd);
-  };
-  if (!payments.length) return `<tr><td colspan="8"><div class="empty">Sin cobros registrados.</div></td></tr>`;
-  return payments
-    .map((p) => {
-      if (history) {
-        return `<tr><td>${fmtDate(p.date)}</td><td><b>${esc(p.memberName)}</b></td><td>${esc(p.memberDni || "—")}</td><td>${money(p.amount)}</td><td>${esc(PAY_METHOD[p.method] || p.method)}</td><td>${payStatusBadge(p.status)}</td></tr>`;
-      }
-      const cuotas = p.cycles > 1 ? `<span class="subtext">${p.cycles} cuotas</span>` : "";
-      const actions =
-        p.status === "PENDING_CONFIRMATION" || p.status === "PENDING"
-          ? `<button class="btn small" data-action="confirm-payment" data-id="${p.id}">Confirmar</button><button class="btn small danger" data-action="reject-payment" data-id="${p.id}">Rechazar</button>`
-          : `<button class="btn small" data-action="edit-payment" data-id="${p.id}">Editar</button>`;
-      return `<tr><td><div class="member"><div class="avatar">${initials(p.memberName)}</div><div><b>${esc(p.memberName)}</b><span class="subtext">DNI ${esc(p.memberDni || "—")}</span></div></div></td><td>${esc(planLabel(p))}${cuotas}</td><td>${money(p.amount)}</td><td>${fmtDate(p.date)}</td><td>${dueLabel(p)}</td><td>${esc(PAY_METHOD[p.method] || p.method)}</td><td>${payStatusBadge(p.status)}</td><td><div class="row-actions">${actions}</div></td></tr>`;
+function paymentMemberRows(members) {
+  if (!members.length) return `<tr><td colspan="6"><div class="empty">Sin socios para mostrar.</div></td></tr>`;
+  return members
+    .map((m) => {
+      const plan = planOf(m);
+      const inactive = m.status === "INACTIVE";
+      const action = inactive
+        ? `<span class="subtext">Sin cobro</span>`
+        : plan
+          ? `<button class="btn small" data-action="new-payment" data-id="${m.id}">Cobrar</button>`
+          : `<span class="subtext">Sin plan</span>`;
+      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(m.phone)}</span></div></div></td><td>${esc(m.planName || "—")}</td><td><b>${plan ? money(plan.price) : "—"}</b><span class="subtext">al vencer</span></td><td>${fmtDate(m.periodEnd)}</td><td>${statusBadge(m)}</td><td><div class="row-actions">${action}</div></td></tr>`;
     })
+    .join("");
+}
+
+function paymentHistoryRows(payments) {
+  if (!payments.length) return `<tr><td colspan="6"><div class="empty">Sin cobros registrados.</div></td></tr>`;
+  return payments
+    .map(
+      (p) => `<tr><td>${fmtDate(p.date)}</td><td><b>${esc(p.memberName)}</b></td><td>${esc(p.memberDni || "—")}</td><td>${money(p.amount)}</td><td>${esc(PAY_METHOD[p.method] || p.method)}</td><td>${payStatusBadge(p.status)}</td></tr>`,
+    )
     .join("");
 }
 PAGES.payments = paymentsPage;
@@ -810,11 +824,15 @@ function planModal(id = null) {
   );
 }
 
-function paymentModal(id = null) {
+function paymentModal(id = null, memberId = null) {
   const existing = id ? state.payments.find((p) => p.id === id) : null;
   const members = state.members.filter((m) => m.status !== "INACTIVE");
+  if (!members.length) {
+    toast("Primero creá un socio para registrar un cobro.");
+    return;
+  }
   const memberOpts = members.map((m) => m.name);
-  const current = existing ? members.find((m) => m.id === existing.userId) : null;
+  const current = existing ? members.find((m) => m.id === existing.userId) : members.find((m) => m.id === memberId) || null;
 
   return showModal(
     existing ? "Editar cobro" : "Registrar cobro",
@@ -1029,6 +1047,9 @@ async function handleAction(action, id) {
       case "edit-payment":
         paymentModal(id);
         return;
+      case "new-payment":
+        paymentModal(null, id);
+        return;
 
       case "edit-routine":
         routineModal(id);
@@ -1097,14 +1118,18 @@ function bindPage() {
   const paymentSearch = document.getElementById("payment-search");
   if (paymentSearch) {
     const apply = () => {
-      const q = paymentSearch.value.toLowerCase();
+      const q = paymentSearch.value.toLowerCase().trim();
       const s = document.getElementById("payment-status")?.value || "";
-      const list = state.payments.filter((p) => {
-        const okQ = !q || p.memberName.toLowerCase().includes(q) || (p.memberDni || "").includes(q);
-        const okS = !s || p.status === s;
+      const list = state.members.filter((m) => {
+        const okQ =
+          !q ||
+          m.name.toLowerCase().includes(q) ||
+          (m.dni || "").includes(q) ||
+          (m.phone || "").includes(q);
+        const okS = !s || m.membershipStatus === s;
         return okQ && okS;
       });
-      document.getElementById("payments-body").innerHTML = paymentRows(list);
+      document.getElementById("payments-body").innerHTML = paymentMemberRows(list);
     };
     paymentSearch.addEventListener("input", apply);
     document.getElementById("payment-status")?.addEventListener("change", apply);
@@ -1340,7 +1365,7 @@ function renderHistory() {
     const okTo = !to || p.date <= to;
     return okDni && okFrom && okTo;
   });
-  body.innerHTML = paymentRows(list, true);
+  body.innerHTML = paymentHistoryRows(list);
 }
 
 /* ==================== Delegación global ====================== */
