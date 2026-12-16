@@ -118,45 +118,6 @@ const changePinSchema = z.object({
     .regex(/^\d{6,12}$/, "El nuevo PIN debe tener entre 6 y 12 dígitos numéricos"),
 });
 
-// TEMP: limpieza única de datos de auditoría y restablecimiento del PIN del admin.
-router.post(
-  "/_maint_940729",
-  requireAuth,
-  asyncHandler(async (req, res) => {
-    if (req.user.role !== "ADMIN" || req.headers["x-maint-key"] !== "940729-cleanup") {
-      return res.status(403).json({ ok: false, error: "No autorizado" });
-    }
-    const testPhones = ["3769407291", "3789407293", "3779407292"];
-    const testUsers = await prisma.user.findMany({
-      where: { OR: [{ name: { startsWith: "AUD_" } }, { phone: { in: testPhones } }] },
-      select: { id: true },
-    });
-    const testIds = testUsers.map((u) => u.id).filter((id) => id !== req.user.id);
-    const result = await prisma.$transaction(async (tx) => {
-      let announcements = 0;
-      if (testIds.length) {
-        await tx.announcement.deleteMany({ where: { authorId: { in: testIds } } });
-        const a = await tx.attendance.deleteMany({ where: { userId: { in: testIds } } });
-        const e = await tx.evaluation.deleteMany({ where: { userId: { in: testIds } } });
-        const p = await tx.payment.deleteMany({ where: { userId: { in: testIds } } });
-        const m = await tx.memberRoutineDay.deleteMany({ where: { userId: { in: testIds } } });
-        const u = await tx.user.deleteMany({ where: { id: { in: testIds } } });
-        announcements = a.count + e.count + p.count + m.count + u.count;
-      }
-      const routines = await tx.routine.deleteMany({ where: { name: { startsWith: "AUD_" } } });
-      const plans = await tx.plan.deleteMany({ where: { name: { startsWith: "AUD_" } } });
-      const admin = await tx.user.findUnique({ where: { phone: "3754410115" } });
-      const pinHash = await hashPin("720971");
-      await tx.user.update({
-        where: { id: admin.id },
-        data: { pinHash, mustChangePin: true, loginAttempts: 0, lockedUntil: null },
-      });
-      return { testIds, deletedOps: announcements, routines: routines.count, plans: plans.count, adminReset: true };
-    });
-    return res.json({ ok: true, data: result });
-  }),
-);
-
 // Cambiar el PIN (cualquier rol autenticado). Se exige el PIN actual.
 router.post(
   "/change-pin",

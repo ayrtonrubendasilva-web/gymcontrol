@@ -27,6 +27,9 @@ app.disable("x-powered-by");
 
 app.use(
   helmet({
+    // El despliegue actual es HTTP (sin TLS): el navegador ignora esta cabecera
+    // y la marca como error en consola. Cuando haya HTTPS se puede reactivar.
+    crossOriginOpenerPolicy: false,
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
