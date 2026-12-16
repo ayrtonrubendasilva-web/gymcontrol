@@ -280,7 +280,7 @@ function renderLogin(error) {
           </div>
           <div class="field">
             <label>PIN</label>
-            <input type="password" name="pin" inputmode="numeric" maxlength="20" placeholder="Últimos 4 dígitos de tu DNI" autocomplete="current-password" required />
+            <input type="password" name="pin" inputmode="numeric" maxlength="20" placeholder="Tu PIN de acceso" autocomplete="current-password" required />
           </div>
           <button class="btn primary" type="submit">Ingresar</button>
           ${error ? `<div class="login-error">${esc(error)}</div>` : ""}
