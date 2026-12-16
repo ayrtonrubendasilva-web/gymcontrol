@@ -29,7 +29,7 @@ const loginSchema = z.object({
   pin: z.string().min(4, "PIN inválido").max(20),
 });
 
-// Iniciar sesión: celular + PIN (últimos 4 del DNI).
+// Iniciar sesión: celular + PIN.
 router.post(
   "/login",
   loginLimiter,
@@ -38,7 +38,10 @@ router.post(
     const phone = normalizePhone(req.validated.phone);
     const { pin } = req.validated;
 
-    const user = await prisma.user.findUnique({ where: { phone } });
+    const user = await prisma.user.findUnique({
+      where: { phone },
+      include: { plan: true, routine: true },
+    });
     if (!user) {
       // Respuesta genérica para no revelar si el celular existe.
       return res.status(401).json({ ok: false, error: "Celular o PIN incorrectos" });
@@ -100,14 +103,19 @@ router.get(
   "/me",
   requireAuth,
   asyncHandler(async (req, res) => {
-    const fresh = await prisma.user.findUnique({ where: { id: req.user.id } });
+    const fresh = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { plan: true, routine: true },
+    });
     return res.json({ ok: true, data: serializeUser(fresh) });
   }),
 );
 
 const changePinSchema = z.object({
   currentPin: z.string().min(4, "PIN actual inválido").max(20),
-  newPin: z.string().min(4, "El nuevo PIN debe tener al menos 4 dígitos").max(20),
+  newPin: z
+    .string()
+    .regex(/^\d{6,12}$/, "El nuevo PIN debe tener entre 6 y 12 dígitos numéricos"),
 });
 
 // Cambiar el PIN (cualquier rol autenticado). Se exige el PIN actual.
@@ -119,6 +127,9 @@ router.post(
     const ok = await verifyPin(req.validated.currentPin, req.user.pinHash);
     if (!ok) {
       return res.status(401).json({ ok: false, error: "PIN actual incorrecto" });
+    }
+    if (req.validated.newPin === req.validated.currentPin) {
+      throw badRequest("El nuevo PIN debe ser distinto del actual");
     }
     const pinHash = await hashPin(req.validated.newPin);
     await prisma.user.update({

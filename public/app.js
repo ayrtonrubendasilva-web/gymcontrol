@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // GYMCONTROL — Frontend (SPA)
 // Consume la API REST (Express + PostgreSQL) del mismo servidor.
-// Acceso: celular + PIN (últimos 4 dígitos del DNI).
+// Acceso: celular + PIN personal.
 // ─────────────────────────────────────────────────────────────
 
 /* ============================ API ============================ */
@@ -393,11 +393,11 @@ function renderChangePin(error) {
           </div>
           <div class="field">
             <label>Nuevo PIN</label>
-            <input type="password" name="newPin" inputmode="numeric" maxlength="20" required />
+            <input type="password" name="newPin" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" title="Entre 6 y 12 dígitos numéricos" placeholder="Entre 6 y 12 dígitos" autocomplete="new-password" required />
           </div>
           <div class="field">
             <label>Repetí el nuevo PIN</label>
-            <input type="password" name="confirm" inputmode="numeric" maxlength="20" required />
+            <input type="password" name="confirm" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" title="Entre 6 y 12 dígitos numéricos" placeholder="Repetí el PIN" autocomplete="new-password" required />
           </div>
           <button class="btn primary" type="submit">Guardar PIN</button>
           ${error ? `<div class="login-error">${esc(error)}</div>` : ""}
@@ -407,8 +407,16 @@ function renderChangePin(error) {
   document.getElementById("change-pin-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
+    if (!/^\d{6,12}$/.test(f.newPin.value)) {
+      renderChangePin("El nuevo PIN debe tener entre 6 y 12 dígitos numéricos");
+      return;
+    }
     if (f.newPin.value !== f.confirm.value) {
       renderChangePin("Los PIN no coinciden");
+      return;
+    }
+    if (f.newPin.value === f.currentPin.value) {
+      renderChangePin("El nuevo PIN debe ser distinto del actual");
       return;
     }
     try {
@@ -908,8 +916,8 @@ function changePinModal() {
     `<form id="change-pin-form2">
       <div class="form-grid">
         ${field("PIN actual", "currentPin", "", "", "password")}
-        ${field("Nuevo PIN", "newPin", "", "", "password")}
-        ${field("Repetir nuevo PIN", "confirm", "", "", "password")}
+        ${field("Nuevo PIN", "newPin", "", "Entre 6 y 12 dígitos", "password")}
+        ${field("Repetir nuevo PIN", "confirm", "", "Repetí el PIN", "password")}
       </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`,
@@ -1176,9 +1184,14 @@ function bindPage() {
   });
 
   bindForm("change-pin-form2", async (f, d) => {
+    if (!/^\d{6,12}$/.test(d.newPin)) {
+      throw new Error("El nuevo PIN debe tener entre 6 y 12 dígitos numéricos");
+    }
     if (d.newPin !== d.confirm) {
-      toast("Los PIN no coinciden");
       throw new Error("Los PIN no coinciden");
+    }
+    if (d.newPin === d.currentPin) {
+      throw new Error("El nuevo PIN debe ser distinto del actual");
     }
     await api.post("/api/auth/change-pin", { currentPin: d.currentPin, newPin: d.newPin });
     state.user = await api.get("/api/auth/me");

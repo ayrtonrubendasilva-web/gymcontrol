@@ -22,6 +22,13 @@ export async function requireAuth(req, _res, next) {
       return next(forbidden("Tu cuenta está dada de baja"));
     }
 
+    // Mientras el PIN sea el inicial (mustChangePin), solo se permite
+    // consultar la sesión y cambiarlo. Así el cambio es obligatorio
+    // también a nivel API y no solo en la interfaz.
+    if (user.mustChangePin && !req.originalUrl.startsWith("/api/auth/")) {
+      return next(forbidden("Debés cambiar tu PIN inicial antes de continuar"));
+    }
+
     req.user = user;
     next();
   } catch (e) {
