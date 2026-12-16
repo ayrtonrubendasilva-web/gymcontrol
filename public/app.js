@@ -309,6 +309,7 @@ const NAV = {
     ["teachers", "♟", "Profesores"],
     ["payments", "$", "Cobros y vencimientos"],
     ["plans", "▦", "Planes"],
+    ["routines", "◈", "Rutinas"],
     ["attendance", "✓", "Asistencias"],
     ["announcements", "✦", "Comunicados"],
     ["stats", "◒", "Estadísticas"],

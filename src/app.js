@@ -67,9 +67,17 @@ app.use("/api/stats", statsRoutes);
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "gymcontrol" }));
 
 // ── Frontend estático (SPA) ─────────────────────────────────
-app.use(express.static(publicDir));
+// La app es estática y liviana: evitar que el navegador retenga versiones
+// viejas de HTML/JS/CSS después de cada deploy.
+const noStore = (res, filePath) => {
+  if (/\.(html|js|css)$/i.test(filePath)) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  }
+};
+app.use(express.static(publicDir, { setHeaders: noStore }));
 app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api")) return next();
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(publicDir, "index.html"));
 });
 
