@@ -760,8 +760,13 @@ PAGES.evaluations = evaluationsPage;
 function field(label, name, value = "", placeholder = "", type = "text") {
   return `<div class="field"><label>${esc(label)}</label><input class="input" type="${type}" name="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}" /></div>`;
 }
-function select(label, name, value, options) {
-  return `<div class="field"><label>${esc(label)}</label><select class="select" name="${name}">${options.map((o) => `<option value="${esc(o)}" ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></div>`;
+function select(label, name, value, options, emptyLabel = null) {
+  const items = (emptyLabel !== null ? [{ value: "", label: emptyLabel }] : []).concat(
+    options.map((o) => (typeof o === "string" ? { value: o, label: o } : o)),
+  );
+  return `<div class="field"><label>${esc(label)}</label><select class="select" name="${name}">${items
+    .map((o) => `<option value="${esc(o.value)}" ${o.value === value ? "selected" : ""}>${esc(o.label)}</option>`)
+    .join("")}</select></div>`;
 }
 
 function memberModal(kind = "member", id = null) {
@@ -769,6 +774,8 @@ function memberModal(kind = "member", id = null) {
   const existing = id ? [...state.members, ...state.teachers].find((m) => m.id === id) : null;
   const plans = state.plans.map((p) => p.name);
   const routines = state.routines.map((r) => r.name);
+  const currentPlan = existing ? existing.planName || "" : plans[0] || "";
+  const currentRoutine = existing ? existing.routineName || "" : routines[0] || "";
   const title = existing ? `Editar ${isTeacher ? "profesor" : "socio"}` : `Nuevo ${isTeacher ? "profesor" : "socio"}`;
   return showModal(
     title,
@@ -777,8 +784,8 @@ function memberModal(kind = "member", id = null) {
         ${field("Nombre completo", "name", existing?.name || "", "Ej: Juan Pérez")}
         ${field("DNI", "dni", existing?.dni || "", "Sin puntos")}
         ${field("Celular", "phone", existing?.phone || "", "Ej: 11 5320 4010")}
-        ${isTeacher ? field("Especialidad", "specialty", existing?.specialty || "", "Ej: Fuerza e hipertrofia") : select("Plan", "planId", existing?.planName || plans[0] || "", plans)}
-        ${isTeacher ? "" : select("Rutina", "routineId", existing?.routineName || routines[0] || "", routines)}
+        ${isTeacher ? field("Especialidad", "specialty", existing?.specialty || "", "Ej: Fuerza e hipertrofia") : select("Plan", "planId", currentPlan, plans, "Sin plan")}
+        ${isTeacher ? "" : select("Rutina", "routineId", currentRoutine, routines, "Sin rutina")}
       </div>
       <p class="subtext" style="margin-top:12px">Al crear, se genera un PIN inicial seguro que deberás entregarle al usuario.</p>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
@@ -1173,13 +1180,14 @@ function bindPage() {
     if (id) {
       await api.patch(`/api/users/${id}`, payload);
       toast("Cambios guardados");
+      closeModal();
     } else {
       const res = await api.post("/api/users", payload);
+      // Cerrar solo el formulario y dejar visible el modal con el PIN inicial.
       closeModal();
       showPinModal(res.user.name, res.pin);
       toast("Creado correctamente");
     }
-    closeModal();
     await refresh();
   });
 
