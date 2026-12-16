@@ -169,7 +169,74 @@ function showModal(title, bodyHTML) {
   document.querySelector(".modal-backdrop:last-child").addEventListener("click", (e) => {
     if (e.target.classList.contains("modal-backdrop")) closeModal();
   });
+  bindModalInteractions(modal);
   return modal;
+}
+
+// Interacciones propias de cada modal (previews en vivo, filas dinámicas, etc.).
+// Se ejecutan al abrir el modal, porque recién ahí existen los elementos.
+function bindModalInteractions(modal) {
+  // Preview en vivo del modal de pago (admin)
+  const payForm = modal.querySelector("#payment-form");
+  if (payForm) {
+    const update = () => {
+      const userId = Number(payForm.userId.value);
+      const cycles = Number(payForm.cycles.value);
+      const member = state.members.find((m) => m.id === userId);
+      const plan = planOf(member);
+      const price = plan?.price || 0;
+      const days = plan?.durationDays || 30;
+      const set = (sel, v) => { const el = modal.querySelector(sel); if (el) el.textContent = v; };
+      set("#payment-plan-label", plan?.name || "—");
+      set("#payment-plan-days", `${days} días`);
+      set("#payment-total-days", `${days * cycles} días`);
+      set("#payment-total-amount", money(price * cycles));
+      if (!payForm.dataset.id) {
+        const amt = payForm.querySelector('[name="amount"]');
+        if (amt && !amt.value) amt.placeholder = String(price * cycles);
+      }
+    };
+    payForm.userId?.addEventListener("change", update);
+    payForm.cycles?.addEventListener("change", update);
+    update();
+  }
+
+  // Preview en vivo del modal de pago (socio)
+  const myPayForm = modal.querySelector("#member-payment-form");
+  if (myPayForm) {
+    const update = () => {
+      const cycles = Number(myPayForm.cycles.value);
+      const plan = planOf(state.user);
+      const price = plan?.price || 0;
+      const days = plan?.durationDays || 30;
+      const daysEl = modal.querySelector("#member-payment-days");
+      const totalEl = modal.querySelector("#member-payment-total");
+      if (daysEl) daysEl.textContent = `${days * cycles} días`;
+      if (totalEl) totalEl.textContent = money(price * cycles);
+    };
+    myPayForm.cycles?.addEventListener("change", update);
+    update();
+  }
+
+  // Agregar/quitar filas de ejercicio en rutina
+  const addEx = modal.querySelector("#add-exercise");
+  if (addEx) {
+    addEx.addEventListener("click", () => {
+      modal.querySelector("#routine-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
+      bindRemoveEx(modal);
+    });
+    bindRemoveEx(modal);
+  }
+}
+
+function bindRemoveEx(modal) {
+  modal.querySelectorAll("#routine-exercises [data-remove-ex]").forEach((b) => {
+    b.onclick = () => {
+      const rows = modal.querySelectorAll("#routine-exercises .exercise-form-row");
+      if (rows.length > 1) b.closest(".exercise-form-row").remove();
+      else b.closest(".exercise-form-row").querySelector('[name="exName"]').value = "";
+    };
+  });
 }
 
 function confirmDialog({ title, message, confirmText = "Confirmar", danger = true }) {
@@ -1206,90 +1273,38 @@ function bindPage() {
     closeModal();
     await refresh();
   });
-
-  // Preview en vivo del modal de pago (admin)
-  const payForm = document.getElementById("payment-form");
-  if (payForm) {
-    const update = () => {
-      const userId = Number(payForm.userId.value);
-      const cycles = Number(payForm.cycles.value);
-      const member = state.members.find((m) => m.id === userId);
-      const plan = planOf(member);
-      const price = plan?.price || 0;
-      const days = plan?.durationDays || 30;
-      const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      set("payment-plan-label", plan?.name || "—");
-      set("payment-plan-days", `${days} días`);
-      set("payment-total-days", `${days * cycles} días`);
-      set("payment-total-amount", money(price * cycles));
-      if (!payForm.dataset.id) {
-        const amt = payForm.querySelector('[name="amount"]');
-        if (amt && !amt.value) amt.placeholder = String(price * cycles);
-      }
-    };
-    payForm.userId?.addEventListener("change", update);
-    payForm.cycles?.addEventListener("change", update);
-    update();
-  }
-
-  // Preview en vivo del modal de pago (socio)
-  const myPayForm = document.getElementById("member-payment-form");
-  if (myPayForm) {
-    const update = () => {
-      const cycles = Number(myPayForm.cycles.value);
-      const plan = planOf(state.user);
-      const price = plan?.price || 0;
-      const days = plan?.durationDays || 30;
-      document.getElementById("member-payment-days").textContent = `${days * cycles} días`;
-      document.getElementById("member-payment-total").textContent = money(price * cycles);
-    };
-    myPayForm.cycles?.addEventListener("change", update);
-    update();
-  }
-
-  // Agregar/quitar filas de ejercicio en rutina
-  const addEx = document.getElementById("add-exercise");
-  if (addEx) {
-    addEx.addEventListener("click", () => {
-      document.getElementById("routine-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
-      bindRemoveEx();
-    });
-    bindRemoveEx();
-  }
 }
 
-function bindRemoveEx() {
-  document.querySelectorAll("#routine-exercises [data-remove-ex]").forEach((b) => {
-    b.onclick = () => {
-      const rows = document.querySelectorAll("#routine-exercises .exercise-form-row");
-      if (rows.length > 1) b.closest(".exercise-form-row").remove();
-      else b.closest(".exercise-form-row").querySelector('[name="exName"]').value = "";
-    };
-  });
-}
+// Registro de handlers por id de formulario. El submit se captura de forma
+// GLOBAL (delegación), para que funcione también en formularios dentro de
+// modales (que se insertan en el DOM después del render inicial).
+const formHandlers = {};
 
 function bindForm(id, handler) {
-  const form = document.getElementById(id);
-  if (!form) return;
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const d = Object.fromEntries(new FormData(form).entries());
-    const btn = form.querySelector('button[type="submit"], button.primary');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Guardando…";
-    }
-    try {
-      await handler(form, d);
-    } catch (err) {
-      toast(err.message || "Ocurrió un error");
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "Guardar";
-      }
-    }
-  });
+  formHandlers[id] = handler;
 }
+
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  const handler = formHandlers[form.id];
+  if (!handler) return;
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(form).entries());
+  const btn = form.querySelector('button[type="submit"], button.primary');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Guardando…";
+  }
+  try {
+    await handler(form, d);
+  } catch (err) {
+    toast(err.message || "Ocurrió un error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Guardar";
+    }
+  }
+});
 
 function renderHistory() {
   const body = document.getElementById("history-body");
