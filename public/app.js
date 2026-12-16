@@ -405,8 +405,21 @@ const render = () => {
   const content = document.getElementById("content");
   if (!content) return;
   content.innerHTML = PAGES[state.page] ? PAGES[state.page]() : "";
+  updateNav();
   bindPage();
 };
+
+// Mantiene sincronizado el menú lateral y el breadcrumb con la página actual.
+function updateNav() {
+  document.querySelectorAll(".nav-btn[data-page]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.page === state.page);
+  });
+  const crumb = document.querySelector(".crumb strong");
+  if (crumb) {
+    const links = NAV[state.user.role] || [];
+    crumb.textContent = (links.find((x) => x[0] === state.page) || [])[2] || "Dashboard";
+  }
+}
 
 /* ======================== Páginas ============================ */
 const PAGES = {};
@@ -479,7 +492,7 @@ PAGES.members = membersPage;
 function teachersPage() {
   return (
     heading("Equipo", "Profesores", `${state.teachers.length} profesores`, '<button class="btn primary" data-modal="teacher">+ Nuevo profesor</button>') +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Profesor</th><th>Especialidad</th><th>Celular</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${state.teachers.map((t) => `<tr><td><div class="member"><div class="avatar">${initials(t.name)}</div><div><b>${esc(t.name)}</b><span class="subtext">DNI ${esc(t.dni)}</span></div></div></td><td>${esc(t.specialty || "—")}</td><td>${esc(t.phone)}</td><td>${badge(t.status === "INACTIVE" ? "Inactivo" : "Activo", t.status === "INACTIVE" ? "inactive" : "active")}</td><td><div class="row-actions"><button class="btn small" data-action="edit-member" data-id="${t.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${t.id}">PIN</button>${t.status === "INACTIVE" ? `<button class="btn small" data-action="reactivate-member" data-id="${t.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${t.id}">Baja</button>`}</div></td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin profesores.</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Profesor</th><th>Especialidad</th><th>Celular</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${state.teachers.map((t) => `<tr><td><div class="member"><div class="avatar">${initials(t.name)}</div><div><b>${esc(t.name)}</b><span class="subtext">DNI ${esc(t.dni)}</span></div></div></td><td>${esc(t.specialty || "—")}</td><td>${esc(t.phone)}</td><td>${badge(t.status === "INACTIVE" ? "Inactivo" : "Activo", t.status === "INACTIVE" ? "inactive" : "active")}</td><td><div class="row-actions"><button class="btn small" data-action="edit-teacher" data-id="${t.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${t.id}">PIN</button>${t.status === "INACTIVE" ? `<button class="btn small" data-action="reactivate-member" data-id="${t.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${t.id}">Baja</button>`}</div></td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin profesores.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES.teachers = teachersPage;
@@ -876,7 +889,10 @@ async function handleAction(action, id) {
         return;
 
       case "edit-member":
-        memberModal(id ? "member" : "member", id);
+        memberModal("member", id);
+        return;
+      case "edit-teacher":
+        memberModal("teacher", id);
         return;
       case "delete-member": {
         const m = [...state.members, ...state.teachers].find((x) => x.id === id);
