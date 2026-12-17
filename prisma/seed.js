@@ -64,86 +64,117 @@ const ROUTINES = [
   },
 ];
 
-async function main() {
-  // Los planes y rutinas base se crean SOLO en el primer arranque (BD vacía).
-  // Así, si el administrador elimina un plan o una rutina, no vuelve a
-  // aparecer en cada despliegue.
-  console.log("▶ Sembrando planes…");
-  if ((await prisma.plan.count()) === 0) {
-    for (const plan of PLANS) {
-      await prisma.plan.upsert({
-        where: { name: plan.name },
-        update: {},
-        create: plan,
-      });
-    }
-  } else {
-    console.log("  ✓ Ya existen planes; se omiten para no recrear los eliminados.");
-  }
+// Los datos de ejemplo (planes y rutinas) son opcionales. Por defecto NO se
+// crean, para que una instalación de producción arranque limpia y el admin
+// cargue sus propios planes y rutinas reales.
+const SEED_DEMO = String(process.env.SEED_DEMO_DATA || "").toLowerCase() === "true";
 
-  console.log("▶ Sembrando rutinas…");
-  if ((await prisma.routine.count()) === 0) {
-    for (const routine of ROUTINES) {
-      await prisma.routine.create({
-        data: {
-          name: routine.name,
-          desc: routine.desc,
-          authorRole: "ADMIN",
-          authorName: process.env.SEED_ADMIN_NAME || "Administrador",
-          days: {
-            create: [
-              {
-                day: "Día 1",
-                exercises: {
-                  create: routine.exercises.map((ex, i) => ({
-                    ...parseExercise(ex),
-                    order: i,
-                  })),
+async function main() {
+  if (SEED_DEMO) {
+    console.log("▶ Sembrando planes de ejemplo…");
+    if ((await prisma.plan.count()) === 0) {
+      for (const plan of PLANS) {
+        await prisma.plan.upsert({
+          where: { name: plan.name },
+          update: {},
+          create: plan,
+        });
+      }
+    } else {
+      console.log("  ✓ Ya existen planes; se omiten para no recrear los eliminados.");
+    }
+
+    console.log("▶ Sembrando rutinas de ejemplo…");
+    if ((await prisma.routine.count()) === 0) {
+      for (const routine of ROUTINES) {
+        await prisma.routine.create({
+          data: {
+            name: routine.name,
+            desc: routine.desc,
+            authorRole: "ADMIN",
+            authorName: process.env.SEED_ADMIN_NAME || "Administrador",
+            days: {
+              create: [
+                {
+                  day: "Día 1",
+                  exercises: {
+                    create: routine.exercises.map((ex, i) => ({
+                      ...parseExercise(ex),
+                      order: i,
+                    })),
+                  },
                 },
-              },
-            ],
+              ],
+            },
           },
-        },
-      });
+        });
+      }
+    } else {
+      console.log("  ✓ Ya existen rutinas; se omiten para no recrear las eliminadas.");
     }
   } else {
-    console.log("  ✓ Ya existen rutinas; se omiten para no recrear las eliminadas.");
+    console.log(
+      "▶ Datos de ejemplo omitidos (definí SEED_DEMO_DATA=true si querés crearlos).",
+    );
   }
 
   const name = process.env.SEED_ADMIN_NAME || "Administrador";
   const dni = normalizePhone(process.env.SEED_ADMIN_DNI || "");
   const phone = normalizePhone(process.env.SEED_ADMIN_PHONE || "");
+  const rawPin = String(process.env.SEED_ADMIN_PIN || "").trim();
+
+  if (rawPin && !/^\d{6,12}$/.test(rawPin)) {
+    throw new Error(
+      "SEED_ADMIN_PIN inválido: debe contener solo números (entre 6 y 12 dígitos).",
+    );
+  }
 
   if (!phone || !dni || dni.length < 4) {
     console.warn(
       "⚠  No se creó el administrador: configurá SEED_ADMIN_PHONE y SEED_ADMIN_DNI (mín. 4 dígitos) en el .env y volvé a ejecutar el seed.",
     );
   } else {
-    const existing = await prisma.user.findUnique({ where: { phone } });
-    if (existing) {
-      console.log(`✓ El administrador con celular ${phone} ya existe; se omite.`);
-    } else {
-      // PIN inicial seguro: usa SEED_ADMIN_PIN si está definido; si no, genera uno aleatorio.
-      const pin =
-        (process.env.SEED_ADMIN_PIN && String(process.env.SEED_ADMIN_PIN).trim()) ||
-        generatePin();
-      const pinHash = await bcrypt.hash(pin, 10);
+    // Si ya hay un administrador, no se crea otro. Esto evita duplicados y
+    // conflictos de DNI cuando el celular del admin se actualiza por migración.
+    const existingAdmin = await prisma.user.findFirst({
+      where: { role: "ADMIN" },
+      orderBy: { id: "asc" },
+    });
 
-      await prisma.user.create({
-        data: {
-          phone,
-          dni,
-          name,
-          role: "ADMIN",
-          pinHash,
-          mustChangePin: true,
-        },
+    if (existingAdmin) {
+      console.log(
+        `✓ Ya existe un administrador (${existingAdmin.phone || "sin celular"}); se omite la creación.`,
+      );
+    } else {
+      const conflict = await prisma.user.findFirst({
+        where: { OR: [{ phone }, { dni }] },
       });
 
-      console.log("✔ Administrador creado");
-      console.log(`   Celular: ${phone}`);
-      console.log(`   DNI: ${dni}`);
-      console.log(`   PIN INICIAL: ${pin}   ← guardalo ahora; se exige cambiarlo en el primer ingreso.`);
+      if (conflict) {
+        console.warn(
+          "⚠  Ya existe un usuario con el celular o DNI configurado para el admin; no se crea otro administrador.",
+        );
+      } else {
+        // PIN inicial seguro: usa SEED_ADMIN_PIN si está definido; si no, genera uno aleatorio.
+        const pin = rawPin || generatePin();
+        const pinHash = await bcrypt.hash(pin, 10);
+
+        await prisma.user.create({
+          data: {
+            phone,
+            dni,
+            name,
+            role: "ADMIN",
+            pinHash,
+            mustChangePin: true,
+          },
+        });
+
+        console.log("✔ Administrador creado");
+        console.log(`   Celular: ${phone}`);
+        console.log(`   DNI: ${dni}`);
+        console.log(`   PIN INICIAL: ${pin}   ← guardalo ahora; se exige cambiarlo en el primer ingreso.`);
+      }
     }
   }
 

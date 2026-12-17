@@ -59,6 +59,21 @@ const initials = (s) =>
     .join("")
     .toUpperCase();
 
+// Los PIN son siempre numéricos: limpia cualquier letra o símbolo mientras
+// se escribe y limita la longitud. Evita que el usuario pueda enviar texto.
+function onlyDigitsInput(input, maxLength = 12) {
+  if (!input) return;
+  input.setAttribute("inputmode", "numeric");
+  input.setAttribute("pattern", "[0-9]*");
+  if (maxLength) input.maxLength = maxLength;
+  input.addEventListener("input", () => {
+    const cleaned = maxLength
+      ? input.value.replace(/\D/g, "").slice(0, maxLength)
+      : input.value.replace(/\D/g, "");
+    if (cleaned !== input.value) input.value = cleaned;
+  });
+}
+
 // ISO "2026-12-15" -> "15/12/2026"
 const fmtDate = (iso) => {
   if (!iso) return "—";
@@ -613,7 +628,7 @@ function renderLogin(error) {
           </div>
           <div class="field">
             <label>PIN</label>
-            <input type="password" name="pin" inputmode="numeric" maxlength="20" placeholder="Tu PIN de acceso" autocomplete="current-password" required />
+            <input type="password" name="pin" inputmode="numeric" maxlength="12" pattern="[0-9]*" placeholder="Tu PIN (solo números)" autocomplete="current-password" required />
           </div>
           <button class="btn primary" type="submit">Ingresar</button>
           ${error ? `<div class="login-error">${esc(error)}</div>` : ""}
@@ -621,6 +636,7 @@ function renderLogin(error) {
         </form>
       </div>
     </div>`;
+  onlyDigitsInput(document.querySelector('#login-form input[name="pin"]'), 12);
   document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button");
@@ -632,6 +648,10 @@ function renderLogin(error) {
     }
     if (!pin) {
       renderLogin("Ingresá tu PIN.");
+      return;
+    }
+    if (!/^\d{4,12}$/.test(pin)) {
+      renderLogin("El PIN debe contener solo números (4 a 12 dígitos).");
       return;
     }
     btn.disabled = true;
@@ -676,6 +696,8 @@ function renderChangePin(error) {
         </form>
       </div>
     </div>`;
+  onlyDigitsInput(document.querySelector('#change-pin-form input[name="newPin"]'), 12);
+  onlyDigitsInput(document.querySelector('#change-pin-form input[name="confirm"]'), 12);
   document.getElementById("change-pin-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -1969,17 +1991,21 @@ function announcementModal() {
 }
 
 function changePinModal() {
-  return showModal(
+  const modal = showModal(
     "Cambiar PIN",
     `<form id="change-pin-form2">
       <div class="form-grid">
-        ${field("PIN actual", "currentPin", "", "", "password")}
+        ${field("PIN actual", "currentPin", "", "Solo números", "password")}
         ${field("Nuevo PIN", "newPin", "", "Entre 6 y 12 dígitos", "password")}
         ${field("Repetir nuevo PIN", "confirm", "", "Repetí el PIN", "password")}
       </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`,
   );
+  ["currentPin", "newPin", "confirm"].forEach((name) =>
+    onlyDigitsInput(modal.querySelector(`#change-pin-form2 input[name="${name}"]`), 12),
+  );
+  return modal;
 }
 
 function showPinModal(name, pin, phone = null) {

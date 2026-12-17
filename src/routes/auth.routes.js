@@ -28,7 +28,9 @@ const loginLimiter = rateLimit({
 
 const loginSchema = z.object({
   phone: z.string().min(6, "Celular inválido"),
-  pin: z.string().min(4, "PIN inválido").max(20),
+  pin: z
+    .string()
+    .regex(/^\d{4,12}$/, "El PIN debe contener solo números (4 a 12 dígitos)"),
 });
 
 // Iniciar sesión: celular + PIN.
@@ -132,7 +134,11 @@ router.get(
 );
 
 const changePinSchema = z.object({
-  currentPin: z.string().min(4, "PIN actual inválido").max(20).optional().nullable(),
+  currentPin: z
+    .string()
+    .regex(/^\d{4,12}$/, "PIN actual inválido")
+    .optional()
+    .nullable(),
   newPin: z
     .string()
     .regex(/^\d{6,12}$/, "El nuevo PIN debe tener entre 6 y 12 dígitos numéricos"),

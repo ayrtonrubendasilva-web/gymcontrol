@@ -306,7 +306,10 @@ router.post(
 
 // ── Resetear PIN (admin): genera uno nuevo o usa el indicado ──
 const resetPinSchema = z.object({
-  newPin: z.string().min(4).max(20).optional(),
+  newPin: z
+    .string()
+    .regex(/^\d{6,12}$/, "El PIN debe tener entre 6 y 12 dígitos numéricos")
+    .optional(),
 });
 
 router.post(

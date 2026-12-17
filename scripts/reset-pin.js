@@ -28,6 +28,11 @@ async function main() {
     process.exit(1);
   }
 
+  if (!/^\d{6,12}$/.test(pin)) {
+    console.error("✖ El PIN debe contener solo números (entre 6 y 12 dígitos).");
+    process.exit(1);
+  }
+
   const user = await prisma.user.findUnique({ where: { phone } });
   if (!user) {
     console.error(`✖ No existe un usuario con el celular ${phone}.`);
