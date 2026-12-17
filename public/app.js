@@ -413,6 +413,13 @@ function confirmDialog({ title, message, confirmText = "Confirmar", danger = tru
 /* ==================== Carga de datos ========================= */
 async function loadAll() {
   const role = state.user.role;
+  // Los endpoints críticos (socios, profesores, cobros, asistencias) deben fallar
+  // en voz alta; los secundarios degradan sin romper la carga.
+  const safe = (p, fallback) =>
+    p.catch((err) => {
+      if (err?.status === 401) throw err; // sesión vencida
+      return fallback;
+    });
   const [plans, routines] = await Promise.all([api.get("/api/plans"), api.get("/api/routines")]);
   state.plans = plans || [];
   state.routines = routines || [];
@@ -424,26 +431,26 @@ async function loadAll() {
         api.get("/api/users?role=TEACHER"),
         api.get("/api/payments"),
         api.get("/api/attendance"),
-        api.get("/api/evaluations"),
-        api.get("/api/announcements"),
-        api.get("/api/stats"),
+        safe(api.get("/api/evaluations"), []),
+        safe(api.get("/api/announcements"), []),
+        safe(api.get("/api/stats"), null),
       ]);
     Object.assign(state, { members, teachers, payments, attendance, evaluations, announcements, stats });
   } else if (role === "TEACHER") {
     const [members, attendance, evaluations, announcements, stats] = await Promise.all([
       api.get("/api/users"),
       api.get("/api/attendance"),
-      api.get("/api/evaluations"),
-      api.get("/api/announcements"),
-      api.get("/api/stats"),
+      safe(api.get("/api/evaluations"), []),
+      safe(api.get("/api/announcements"), []),
+      safe(api.get("/api/stats"), null),
     ]);
     Object.assign(state, { members, teachers: [], payments: [], attendance, evaluations, announcements, stats });
   } else {
     const [payments, attendance, evaluations, announcements, myRoutine, me] = await Promise.all([
       api.get("/api/payments/mine"),
       api.get("/api/attendance"),
-      api.get("/api/evaluations"),
-      api.get("/api/announcements"),
+      safe(api.get("/api/evaluations"), []),
+      safe(api.get("/api/announcements"), []),
       api.get(`/api/users/${state.user.id}/routine`),
       api.get("/api/auth/me"),
     ]);
@@ -1759,19 +1766,32 @@ function bindPage() {
       payload.routineId = state.routines.find((r) => r.name === d.routineId)?.id ?? null;
     }
     if (id) {
-      await api.patch(`/api/users/${id}`, payload);
+      const updated = await api.patch(`/api/users/${id}`, payload);
+      // Actualización optimista para que el cambio se vea al instante.
+      if (kind === "member") {
+        state.members = state.members.map((m) => (m.id === updated.id ? updated : m));
+      } else {
+        state.teachers = state.teachers.map((t) => (t.id === updated.id ? updated : t));
+      }
       toast("Cambios guardados");
       closeModal();
     } else {
       const res = await api.post("/api/users", payload);
       closeModal();
-      // La primera cuota del alta ya queda registrada como paga.
+      // Actualización optimista: el socio/profesor aparece en la lista de inmediato.
+      if (kind === "member") {
+        state.members = [res.user, ...state.members.filter((m) => m.id !== res.user.id)];
+      } else {
+        state.teachers = [res.user, ...state.teachers.filter((t) => t.id !== res.user.id)];
+      }
       toast("Socio creado con su primera cuota paga");
       showPinModal(res.user.name, res.pin, res.user.phone || null);
     }
-    // Vuelve a la lista correspondiente y refresca los datos.
+    // Vuelve a la lista correspondiente, la renderiza con los datos ya actualizados
+    // y refresca desde el servidor sin bloquear la interfaz.
     state.page = kind === "teacher" ? "teachers" : "members";
-    await refresh();
+    render();
+    refresh().catch(() => {});
   });
 
   bindForm("change-pin-form2", async (f, d) => {
