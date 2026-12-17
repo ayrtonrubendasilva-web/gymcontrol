@@ -401,8 +401,9 @@ function bindModalInteractions(modal) {
     };
     modal.querySelectorAll("#routine-days [data-day]").forEach(bindDay);
     addDay.addEventListener("click", () => {
+      const used = [...modal.querySelectorAll("#routine-days [data-day] [name='dayLabel']")].map((s) => s.value);
       const holder = document.createElement("div");
-      holder.innerHTML = routineDayBlock("Día 1", []);
+      holder.innerHTML = routineDayBlock(nextDayNumber(used), []);
       const node = holder.firstElementChild;
       modal.querySelector("#routine-days").appendChild(node);
       bindDay(node);
@@ -1559,6 +1560,18 @@ function memberPaymentModal() {
 
 const DAY_OPTIONS = ["Día 1", "Día 2", "Día 3", "Día 4", "Día 5", "Día 6", "Día 7"];
 
+// Siguiente número de día disponible a partir de las etiquetas ya usadas.
+function nextDayNumber(existingLabels) {
+  const used = new Set();
+  (existingLabels || []).forEach((d) => {
+    const m = String(d || "").match(/^Día\s+(\d+)$/);
+    if (m) used.add(Number(m[1]));
+  });
+  let n = 1;
+  while (used.has(n)) n++;
+  return `Día ${n}`;
+}
+
 function routineModal(id = null) {
   const existing = id ? state.routines.find((r) => r.id === id) : null;
   const days = existing?.days?.length ? existing.days : [{ day: "Día 1", exercises: [] }];
@@ -2035,6 +2048,13 @@ function bindPage() {
         return { day: dayName, exercises };
       })
       .filter((d) => d.exercises.length);
+
+    // Evita días repetidos (el backend no permite dos días con la misma etiqueta).
+    const dayNames = days.map((x) => x.day);
+    if (new Set(dayNames).size !== dayNames.length) {
+      throw new Error("Hay días repetidos. Elegí un número distinto para cada día.");
+    }
+
     const payload = { name: d.name.trim(), desc: d.desc, days };
     if (id) {
       const updated = await api.patch(`/api/routines/${id}`, payload);
