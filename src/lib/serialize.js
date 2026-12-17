@@ -150,6 +150,8 @@ export function serializeAnnouncement(a) {
     title: a.title,
     text: a.text,
     audience: a.audience,
+    startsAt: a.startsAt,
+    endsAt: a.endsAt,
     createdAt: a.createdAt,
     authorName: a.author?.name || null,
   };

@@ -22,8 +22,23 @@ function appliesTo(announcement, user) {
   return false;
 }
 
+// Indica si el comunicado está dentro de su ventana de publicación.
+function isActive(announcement, now = new Date()) {
+  if (announcement.startsAt && now < new Date(announcement.startsAt)) return false;
+  if (announcement.endsAt && now > new Date(announcement.endsAt)) return false;
+  return true;
+}
+
+// Convierte una fecha opcional en Date o null (ignora valores inválidos).
+function toDateOrNull(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 // Listar comunicados.
-// Admin/profesor ven todos; el socio ve los que le corresponden.
+// Admin/profesor ven todos (incluidos los programados); el socio ve solo
+// los que le corresponden y están en su ventana de publicación.
 router.get(
   "/",
   requireAuth,
@@ -44,7 +59,7 @@ router.get(
           },
         },
       });
-      result = list.filter((a) => appliesTo(a, user));
+      result = list.filter((a) => appliesTo(a, user) && isActive(a));
     }
     return res.json({ ok: true, data: result.map(serializeAnnouncement) });
   }),
@@ -54,6 +69,8 @@ const announcementSchema = z.object({
   title: z.string().min(2),
   text: z.string().min(2),
   audience: z.string().min(1),
+  startsAt: z.string().optional().nullable(),
+  endsAt: z.string().optional().nullable(),
 });
 
 // Crear comunicado (solo admin).
@@ -70,6 +87,8 @@ router.post(
         text: d.text.trim(),
         audience: d.audience,
         authorId: req.user.id,
+        startsAt: toDateOrNull(d.startsAt),
+        endsAt: toDateOrNull(d.endsAt),
       },
       include: { author: true },
     });

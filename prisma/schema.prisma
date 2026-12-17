@@ -219,13 +219,15 @@ model Evaluation {
 
 // ── Comunicados (solo los crea el administrador) ────────────
 model Announcement {
-  id        Int      @id @default(autoincrement())
+  id        Int       @id @default(autoincrement())
   title     String
   text      String
   audience  String // "all" | "expired" | "plan:<name>" | "member:<id>"
   authorId  Int
-  author    User     @relation("AnnouncementAuthor", fields: [authorId], references: [id])
-  createdAt DateTime @default(now())
+  author    User      @relation("AnnouncementAuthor", fields: [authorId], references: [id])
+  startsAt  DateTime? // programado: visible desde (opcional)
+  endsAt    DateTime? // programado: visible hasta (opcional)
+  createdAt DateTime  @default(now())
 
   @@index([createdAt])
 }

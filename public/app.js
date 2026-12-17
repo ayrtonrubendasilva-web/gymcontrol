@@ -81,6 +81,19 @@ const nowTime = () => {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
+// ISO datetime -> "17/12/2026 14:30"
+const fmtDateTime = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
 
 const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 
@@ -153,6 +166,20 @@ function audienceLabel(audience) {
     return m ? `Socio: ${m.name}` : "Socio específico";
   }
   return "Destinatarios generales";
+}
+
+// Estado y ventana de publicación de un comunicado.
+function announcementStatus(a) {
+  const now = Date.now();
+  const start = a.startsAt ? new Date(a.startsAt).getTime() : null;
+  const end = a.endsAt ? new Date(a.endsAt).getTime() : null;
+  if (start && now < start) return { label: "Programado", cls: "warning", detail: `desde ${fmtDateTime(a.startsAt)}` };
+  if (end && now > end) return { label: "Finalizado", cls: "inactive", detail: `hasta ${fmtDateTime(a.endsAt)}` };
+  if (start || end) {
+    const parts = [start ? `desde ${fmtDateTime(a.startsAt)}` : "", end ? `hasta ${fmtDateTime(a.endsAt)}` : ""].filter(Boolean);
+    return { label: "Activo", cls: "paid", detail: parts.join(" · ") };
+  }
+  return { label: "Activo", cls: "paid", detail: "Siempre visible" };
 }
 
 // Número para wa.me: completa automáticamente el prefijo móvil de Argentina.
@@ -380,6 +407,18 @@ function bindModalInteractions(modal) {
       modal.querySelector("#routine-days").appendChild(node);
       bindDay(node);
     });
+  }
+
+  // Comunicados: mostrar el selector de socio solo al elegir "Socio específico".
+  const annForm = modal.querySelector("#announcement-form");
+  if (annForm) {
+    const sel = annForm.querySelector('[name="audience"]');
+    const memberField = annForm.querySelector("#audience-member-field");
+    const toggle = () => {
+      if (memberField) memberField.style.display = sel.value === "member" ? "" : "none";
+    };
+    sel?.addEventListener("change", toggle);
+    toggle();
   }
 }
 
@@ -923,7 +962,7 @@ PAGES.attendance = attendancePage;
 function announcementsPage() {
   return (
     heading("Comunicación", "Comunicados", "Avisos para tus socios", state.user.role === "ADMIN" ? '<button class="btn primary" data-modal="announcement">+ Nuevo comunicado</button>' : "") +
-    `<div class="alert-list">${state.announcements.map((a) => `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span><span class="subtext">${esc(audienceLabel(a.audience))} · ${new Date(a.createdAt).toLocaleDateString("es-AR")}</span></div>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-announcement" data-id="${a.id}">Eliminar</button>` : ""}</div>`).join("") || '<div class="empty">Sin comunicados.</div>'}</div>`
+    `<div class="alert-list">${state.announcements.map((a) => { const st = announcementStatus(a); return `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span><span class="subtext">${esc(audienceLabel(a.audience))} · ${esc(st.detail)} · ${a.authorName ? `por ${esc(a.authorName)} · ` : ""}${new Date(a.createdAt).toLocaleDateString("es-AR")}</span></div>${state.user.role === "ADMIN" ? `<div class="row-actions" style="align-items:center">${badge(st.label, st.cls)}<button class="btn small danger" data-action="delete-announcement" data-id="${a.id}">Eliminar</button></div>` : `<div>${badge(st.label, st.cls)}</div>`}</div>`; }).join("") || '<div class="empty">Sin comunicados.</div>'}</div>`
   );
 }
 PAGES.announcements = announcementsPage;
@@ -1469,9 +1508,15 @@ function announcementModal() {
     `<form id="announcement-form">
       <div class="form-grid">
         ${field("Título", "title", "", "Horarios especiales")}
-        <div class="field"><label>Destinatarios</label><select class="select" name="audience"><option value="all">Todos los socios</option><option value="expired">Socios con cuota vencida</option>${state.plans.map((p) => `<option value="plan:${p.name}">Socios del plan ${p.name}</option>`).join("")}</select></div>
+        <div class="field"><label>Destinatarios</label><select class="select" name="audience" id="audience-select"><option value="all">Todos los socios</option><option value="expired">Socios con cuota vencida</option>${state.plans.map((p) => `<option value="plan:${p.name}">Socios del plan ${p.name}</option>`).join("")}<option value="member">Socio específico</option></select></div>
+        <div class="field" id="audience-member-field" style="display:none"><label>Socio</label><select class="select" name="memberId">${state.members.map((m) => `<option value="${m.id}">${esc(m.name)} · DNI ${esc(m.dni)}</option>`).join("")}</select></div>
         <div class="field full"><label>Mensaje</label><textarea class="input" name="text" placeholder="Escribí el aviso..."></textarea></div>
       </div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field"><label>Visible desde (opcional)</label><input class="input" type="datetime-local" name="startsAt" /></div>
+        <div class="field"><label>Visible hasta (opcional)</label><input class="input" type="datetime-local" name="endsAt" /></div>
+      </div>
+      <p class="subtext" style="margin-top:10px">Si dejás las fechas vacías, el comunicado se muestra siempre. Con “desde” no se publica hasta esa fecha y con “hasta” deja de mostrarse.</p>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Publicar</button></div>
     </form>`,
   );
@@ -1908,8 +1953,15 @@ function bindPage() {
     await refresh();
   });
 
-  bindForm("announcement-form", async (_f, d) => {
-    await api.post("/api/announcements", { title: d.title, text: d.text, audience: d.audience });
+  bindForm("announcement-form", async (f, d) => {
+    const audience = d.audience === "member" ? `member:${d.memberId}` : d.audience;
+    await api.post("/api/announcements", {
+      title: d.title,
+      text: d.text,
+      audience,
+      startsAt: d.startsAt || null,
+      endsAt: d.endsAt || null,
+    });
     toast("Comunicado publicado");
     closeModal();
     await refresh();
