@@ -132,25 +132,33 @@ router.get(
 );
 
 const changePinSchema = z.object({
-  currentPin: z.string().min(4, "PIN actual inválido").max(20),
+  currentPin: z.string().min(4, "PIN actual inválido").max(20).optional().nullable(),
   newPin: z
     .string()
     .regex(/^\d{6,12}$/, "El nuevo PIN debe tener entre 6 y 12 dígitos numéricos"),
 });
 
-// Cambiar el PIN (cualquier rol autenticado). Se exige el PIN actual.
+// Cambiar el PIN (cualquier rol autenticado).
+// - Primer ingreso (mustChangePin): ya se autenticó al iniciar sesión, así que
+//   solo se pide el PIN nuevo (sin reingresar el actual).
+// - Cambio voluntario: se exige el PIN actual por seguridad.
 router.post(
   "/change-pin",
   requireAuth,
   validate(changePinSchema),
   asyncHandler(async (req, res) => {
-    const ok = await verifyPin(req.validated.currentPin, req.user.pinHash);
-    if (!ok) {
-      return res.status(401).json({ ok: false, error: "PIN actual incorrecto" });
+    const forced = req.user.mustChangePin;
+    if (!forced) {
+      if (!req.validated.currentPin) throw badRequest("Ingresá tu PIN actual");
+      const ok = await verifyPin(req.validated.currentPin, req.user.pinHash);
+      if (!ok) {
+        return res.status(401).json({ ok: false, error: "PIN actual incorrecto" });
+      }
+      if (req.validated.newPin === req.validated.currentPin) {
+        throw badRequest("El nuevo PIN debe ser distinto del actual");
+      }
     }
-    if (req.validated.newPin === req.validated.currentPin) {
-      throw badRequest("El nuevo PIN debe ser distinto del actual");
-    }
+
     const pinHash = await hashPin(req.validated.newPin);
     await prisma.user.update({
       where: { id: req.user.id },

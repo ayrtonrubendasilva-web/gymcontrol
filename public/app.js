@@ -615,13 +615,9 @@ function renderChangePin(error) {
     <div class="login-shell">
       <div class="login-card">
         <div class="login-logo"><img src="logo.png" alt="GYMCONTROL" /></div>
-        <h1>Cambiá tu PIN</h1>
-        <p class="login-sub">Por seguridad, elegí un PIN nuevo.</p>
+        <h1>Creá tu PIN</h1>
+        <p class="login-sub">Elegí un PIN nuevo para tus próximos ingresos.</p>
         <form id="change-pin-form">
-          <div class="field">
-            <label>PIN actual</label>
-            <input type="password" name="currentPin" inputmode="numeric" maxlength="20" autocomplete="current-password" required />
-          </div>
           <div class="field">
             <label>Nuevo PIN</label>
             <input type="password" name="newPin" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" title="Entre 6 y 12 dígitos numéricos" placeholder="Entre 6 y 12 dígitos" autocomplete="new-password" required />
@@ -646,15 +642,8 @@ function renderChangePin(error) {
       renderChangePin("Los PIN no coinciden");
       return;
     }
-    if (f.newPin.value === f.currentPin.value) {
-      renderChangePin("El nuevo PIN debe ser distinto del actual");
-      return;
-    }
     try {
-      await api.post("/api/auth/change-pin", {
-        currentPin: f.currentPin.value,
-        newPin: f.newPin.value,
-      });
+      await api.post("/api/auth/change-pin", { newPin: f.newPin.value });
       state.user = await api.get("/api/auth/me");
       await loadAll();
       state.page = "dashboard";
