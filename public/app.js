@@ -790,7 +790,7 @@ function attendanceByWeekday() {
 }
 
 function recentPaymentsHtml() {
-  const list = state.payments.slice(0, 8);
+  const list = state.payments.slice(0, 3);
   if (!list.length) return '<p class="subtext">Sin cobros registrados.</p>';
   return `<div class="recent-list">${list
     .map(
