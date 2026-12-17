@@ -1016,7 +1016,6 @@ function attendanceByHour() {
 function attendancePage() {
   const today = state.attendance.filter((a) => a.date === todayISO());
   const s = attendanceStats();
-  const isAdmin = state.user.role === "ADMIN";
   return (
     heading("Registro", "Asistencias", "Ingresos de los socios", '<button class="btn primary" data-page="access">⌁ Ir a recepción</button>') +
     `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Último ingreso", s.last ? `${fmtDate(s.last.a.date)} · ${s.last.a.time}` : "—", "Más reciente", "◷", "positive")}${stat("Hora pico", s.peakHour ? `${s.peakHour}:00` : "—", "Más concurrida", "◒", "positive")}</div>` +
@@ -1032,7 +1031,6 @@ function attendancePage() {
         <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
         <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
       </div>
-      ${isAdmin ? `<div class="card" style="margin-top:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : ""}
     </div>` +
     `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th><th>Contacto</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
   );
@@ -1067,7 +1065,8 @@ function statsPage() {
   return (
     heading("Indicadores", "Estadísticas", "Tomá mejores decisiones con datos") +
     `<div class="stats-grid">${stat("Socios totales", String(s.members?.total ?? 0), "Todos los socios", "♙", "positive")}${stat("Al día", String(s.members?.["Al día"] ?? 0), "Cuota del mes paga", "✓", "positive")}${stat("Cuota pendiente", String(s.members?.["Cuota pendiente"] ?? 0), "En plazo hasta el día 10", "◷", "warning")}${stat("Cuota vencida", String(s.members?.["Cuota vencida"] ?? 0), "Sin acceso al gimnasio", "!", "negative")}${stat("Inactivos", String(s.members?.Inactivo ?? 0), "Baja manual", "◌", "positive")}${stat("Profesores", String(s.teachers ?? 0), "Equipo", "♟", "positive")}</div>` +
-    `<div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div><div class="chart">${hours.map(([h, v]) => `<div class="bar-wrap"><span class="bar-value">${v}</span><div class="bar" style="height:${Math.round((v / max) * 150)}px"></div><small>${h}:00</small></div>`).join("") || '<div class="empty">Sin datos de asistencias.</div>'}</div></div>`
+    `<div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div><div class="chart">${hours.map(([h, v]) => `<div class="bar-wrap"><span class="bar-value">${v}</span><div class="bar" style="height:${Math.round((v / max) * 150)}px"></div><small>${h}:00</small></div>`).join("") || '<div class="empty">Sin datos de asistencias.</div>'}</div></div>` +
+    (state.user.role === "ADMIN" ? `<div class="card" style="margin-top:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : "")
   );
 }
 PAGES.stats = statsPage;
