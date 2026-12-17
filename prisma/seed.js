@@ -65,40 +65,49 @@ const ROUTINES = [
 ];
 
 async function main() {
+  // Los planes y rutinas base se crean SOLO en el primer arranque (BD vacía).
+  // Así, si el administrador elimina un plan o una rutina, no vuelve a
+  // aparecer en cada despliegue.
   console.log("▶ Sembrando planes…");
-  for (const plan of PLANS) {
-    await prisma.plan.upsert({
-      where: { name: plan.name },
-      update: {},
-      create: plan,
-    });
+  if ((await prisma.plan.count()) === 0) {
+    for (const plan of PLANS) {
+      await prisma.plan.upsert({
+        where: { name: plan.name },
+        update: {},
+        create: plan,
+      });
+    }
+  } else {
+    console.log("  ✓ Ya existen planes; se omiten para no recrear los eliminados.");
   }
 
   console.log("▶ Sembrando rutinas…");
-  for (const routine of ROUTINES) {
-    const exists = await prisma.routine.findUnique({ where: { name: routine.name } });
-    if (exists) continue;
-    await prisma.routine.create({
-      data: {
-        name: routine.name,
-        desc: routine.desc,
-        authorRole: "ADMIN",
-        authorName: process.env.SEED_ADMIN_NAME || "Administrador",
-        days: {
-          create: [
-            {
-              day: "Día 1",
-              exercises: {
-                create: routine.exercises.map((ex, i) => ({
-                  ...parseExercise(ex),
-                  order: i,
-                })),
+  if ((await prisma.routine.count()) === 0) {
+    for (const routine of ROUTINES) {
+      await prisma.routine.create({
+        data: {
+          name: routine.name,
+          desc: routine.desc,
+          authorRole: "ADMIN",
+          authorName: process.env.SEED_ADMIN_NAME || "Administrador",
+          days: {
+            create: [
+              {
+                day: "Día 1",
+                exercises: {
+                  create: routine.exercises.map((ex, i) => ({
+                    ...parseExercise(ex),
+                    order: i,
+                  })),
+                },
               },
-            },
-          ],
+            ],
+          },
         },
-      },
-    });
+      });
+    }
+  } else {
+    console.log("  ✓ Ya existen rutinas; se omiten para no recrear las eliminadas.");
   }
 
   const name = process.env.SEED_ADMIN_NAME || "Administrador";

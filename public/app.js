@@ -1019,19 +1019,6 @@ function attendancePage() {
   return (
     heading("Registro", "Asistencias", "Ingresos de los socios", '<button class="btn primary" data-page="access">⌁ Ir a recepción</button>') +
     `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Último ingreso", s.last ? `${fmtDate(s.last.a.date)} · ${s.last.a.time}` : "—", "Más reciente", "◷", "positive")}${stat("Hora pico", s.peakHour ? `${s.peakHour}:00` : "—", "Más concurrida", "◒", "positive")}</div>` +
-    `<div class="card" style="margin-bottom:17px">
-      <div class="card-head"><h3>Estadísticas</h3><span>Indicadores y gráficos de asistencia</span></div>
-      <div class="stats-grid">
-        ${stat("Ocupación media", s.peakHour ? `${s.avgPeak.toFixed(1)} socios` : "—", "En hora pico", "◔", "positive")}
-        ${stat("Retención mensual", `${s.retention}%`, "Vinieron al menos 1 vez", "♙", "positive")}
-        ${stat("Socios nuevos", String(s.newMembers), "Este mes", "✦", "positive")}
-        ${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}
-      </div>
-      <div class="grid-2" style="margin-top:17px">
-        <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
-        <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
-      </div>
-    </div>` +
     `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th><th>Contacto</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
   );
 }
@@ -2039,11 +2026,20 @@ function bindPage() {
       })
       .filter((d) => d.exercises.length);
     const payload = { name: d.name.trim(), desc: d.desc, days };
-    if (id) await api.patch(`/api/routines/${id}`, payload);
-    else await api.post("/api/routines", payload);
-    toast("Rutina guardada");
+    if (id) {
+      const updated = await api.patch(`/api/routines/${id}`, payload);
+      // Actualización optimista para que el cambio se vea al instante.
+      state.routines = state.routines.map((r) => (r.id === updated.id ? updated : r));
+      toast("Rutina guardada");
+    } else {
+      const created = await api.post("/api/routines", payload);
+      state.routines = [created, ...state.routines.filter((r) => r.id !== created.id)];
+      toast("Rutina creada");
+    }
     closeModal();
-    await refresh();
+    state.page = "routines";
+    render();
+    refresh().catch(() => {});
   });
 
   bindForm("evaluation-form", async (f, d) => {
