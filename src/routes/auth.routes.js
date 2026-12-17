@@ -12,6 +12,8 @@ import {
 import { asyncHandler, validate, badRequest, unauthorized } from "../lib/http.js";
 import { requireAuth } from "../middleware/auth.js";
 import { serializeUser } from "../lib/serialize.js";
+import { todayISO } from "../lib/dates.js";
+import { USER_BILLING_INCLUDE, syncMemberBillingInTx } from "../lib/billing.js";
 import config from "../config.js";
 
 const router = Router();
@@ -40,7 +42,7 @@ router.post(
 
     const user = await prisma.user.findUnique({
       where: { phone },
-      include: { plan: true, routine: true },
+      include: USER_BILLING_INCLUDE,
     });
     if (!user) {
       // Respuesta genérica para no revelar si el celular existe.
@@ -67,17 +69,31 @@ router.post(
       return res.status(401).json({ ok: false, error: "Celular o PIN incorrectos" });
     }
 
-    if (user.status === "INACTIVE") {
-      return res.status(403).json({ ok: false, error: "Tu cuenta está dada de baja" });
+    const today = todayISO();
+
+    // Un socio con cuota vencida puede iniciar sesión para ver su estado y pagar.
+    // Solo se bloquea la baja manual (o cuentas inactivas de admin/profesor).
+    if (user.role === "MEMBER") {
+      await syncMemberBillingInTx(prisma, user.id, today);
+    }
+    const fresh = await prisma.user.findUnique({
+      where: { id: user.id },
+      include: USER_BILLING_INCLUDE,
+    });
+    if (fresh.deactivatedManually || (fresh.role !== "MEMBER" && fresh.status === "INACTIVE")) {
+      return res.status(403).json({
+        ok: false,
+        error: "Tu cuenta está dada de baja. Comunicate con la administración.",
+      });
     }
 
     // Reset de contador de intentos.
     await prisma.user.update({
-      where: { id: user.id },
+      where: { id: fresh.id },
       data: { loginAttempts: 0, lockedUntil: null },
     });
 
-    const token = signToken(user);
+    const token = signToken(fresh);
     res.cookie(AUTH_COOKIE, token, {
       httpOnly: true,
       sameSite: "lax",
@@ -88,7 +104,7 @@ router.post(
       maxAge: parseInt(config.jwtExpires) * 3600000,
     });
 
-    return res.json({ ok: true, data: serializeUser(user) });
+    return res.json({ ok: true, data: serializeUser(fresh, today) });
   }),
 );
 
@@ -103,11 +119,15 @@ router.get(
   "/me",
   requireAuth,
   asyncHandler(async (req, res) => {
+    const today = todayISO();
+    if (req.user.role === "MEMBER") {
+      await syncMemberBillingInTx(prisma, req.user.id, today);
+    }
     const fresh = await prisma.user.findUnique({
       where: { id: req.user.id },
-      include: { plan: true, routine: true },
+      include: USER_BILLING_INCLUDE,
     });
-    return res.json({ ok: true, data: serializeUser(fresh) });
+    return res.json({ ok: true, data: serializeUser(fresh, today) });
   }),
 );
 

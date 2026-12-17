@@ -1,16 +1,90 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
-import { asyncHandler, validate, badRequest, notFound } from "../lib/http.js";
+import { asyncHandler, validate, badRequest, notFound, conflict } from "../lib/http.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { serializePayment } from "../lib/serialize.js";
-import { todayISO, addDaysISO, toISODate } from "../lib/dates.js";
-import { creditPaymentIfNeeded } from "../lib/billing.js";
+import { todayISO, toISODate } from "../lib/dates.js";
+import {
+  defaultBillingMonthFor,
+  findOverlappingPayment,
+  getBillingStartMonth,
+  isValidMonthKey,
+  lockMemberBilling,
+  monthIndex,
+  monthLabel,
+  paymentBillingMonth,
+  paymentCoveredMonths,
+  periodFromBillingMonth,
+  syncAllMembersBilling,
+  syncMemberBillingInTx,
+} from "../lib/billing.js";
 
 const router = Router();
 
 const METHOD = ["MERCADO_PAGO", "CASH", "OTHER_WALLET"];
 const STATUS = ["PAID", "PENDING", "PENDING_CONFIRMATION", "OVERDUE", "REJECTED"];
+const BLOCKING_STATUSES = ["PAID", "PENDING", "PENDING_CONFIRMATION"];
+const billingMonthSchema = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "El período debe tener formato AAAA-MM");
+
+const paidPaymentsSelect = {
+  id: true,
+  date: true,
+  status: true,
+  cycles: true,
+  billingMonth: true,
+  periodStart: true,
+  periodEnd: true,
+};
+
+function overlapError(overlap) {
+  const label = monthLabel(overlap.month) || "ese período";
+  if (overlap.payment.status === "PAID") {
+    return conflict(`Ya existe un pago confirmado para ${label}.`);
+  }
+  return conflict(
+    `Ya existe un pago pendiente de confirmación para ${label}. Confirmalo o rechazalo antes de registrar otro.`,
+  );
+}
+
+async function findActiveOverlap(tx, userId, billingMonth, cycles, excludeId = null) {
+  const active = await tx.payment.findMany({
+    where: {
+      userId,
+      status: { in: BLOCKING_STATUSES },
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    select: {
+      id: true,
+      status: true,
+      cycles: true,
+      billingMonth: true,
+      periodStart: true,
+      date: true,
+    },
+  });
+  return findOverlappingPayment(active, billingMonth, cycles, excludeId);
+}
+
+function validateBillingMonth(month, member, today, { allowBeforeStart = false } = {}) {
+  if (!isValidMonthKey(month)) throw badRequest("El período a abonar no es válido");
+  const startMonth = getBillingStartMonth(member, member.payments || [], today);
+  if (!allowBeforeStart && monthIndex(month) < monthIndex(startMonth)) {
+    throw badRequest("El período no puede ser anterior al alta del socio");
+  }
+}
+
+async function getMemberForBilling(tx, userId) {
+  return tx.user.findUnique({
+    where: { id: userId },
+    include: {
+      plan: true,
+      payments: { where: { status: "PAID" }, select: paidPaymentsSelect },
+    },
+  });
+}
 
 // ── Listar cobros (admin) con filtros por socio/DNI/fechas ──
 router.get(
@@ -18,6 +92,7 @@ router.get(
   requireAuth,
   requireRole("ADMIN"),
   asyncHandler(async (req, res) => {
+    await syncAllMembersBilling();
     const { memberId, status, from, to, dni, q } = req.query;
 
     const where = {};
@@ -34,12 +109,13 @@ router.get(
       };
     }
 
+    const today = todayISO();
     const payments = await prisma.payment.findMany({
       where,
       include: { user: true },
       orderBy: [{ date: "desc" }, { id: "desc" }],
     });
-    return res.json({ ok: true, data: payments.map(serializePayment) });
+    return res.json({ ok: true, data: payments.map((p) => serializePayment(p, today)) });
   }),
 );
 
@@ -49,12 +125,14 @@ router.get(
   requireAuth,
   requireRole("MEMBER"),
   asyncHandler(async (req, res) => {
+    const today = todayISO();
+    await syncMemberBillingInTx(prisma, req.user.id, today);
     const payments = await prisma.payment.findMany({
       where: { userId: req.user.id },
       include: { user: true },
       orderBy: [{ date: "desc" }, { id: "desc" }],
     });
-    return res.json({ ok: true, data: payments.map(serializePayment) });
+    return res.json({ ok: true, data: payments.map((p) => serializePayment(p, today)) });
   }),
 );
 
@@ -67,6 +145,7 @@ const createSchema = z.object({
   note: z.string().optional().nullable(),
   cycles: z.number().int().min(1).max(12).optional().default(1),
   date: z.string().optional(),
+  billingMonth: billingMonthSchema.optional(),
 });
 
 router.post(
@@ -76,39 +155,51 @@ router.post(
   validate(createSchema),
   asyncHandler(async (req, res) => {
     const d = req.validated;
-    const member = await prisma.user.findUnique({
-      where: { id: d.userId },
-      include: { plan: true },
+    const today = todayISO();
+
+    // Lectura previa (fuera del lock) para resolver el período por defecto.
+    const pre = await getMemberForBilling(prisma, d.userId);
+    if (!pre) throw notFound("Socio no encontrado");
+    if (pre.role !== "MEMBER") throw badRequest("El usuario no es un socio");
+    if (!pre.plan) throw badRequest("El socio no tiene un plan asignado");
+    const requestedMonth = d.billingMonth || defaultBillingMonthFor(pre, pre.payments, today);
+
+    const created = await prisma.$transaction(async (tx) => {
+      await lockMemberBilling(tx, d.userId);
+      const member = await getMemberForBilling(tx, d.userId);
+      if (!member) throw notFound("Socio no encontrado");
+      if (member.role !== "MEMBER") throw badRequest("El usuario no es un socio");
+      if (!member.plan) throw badRequest("El socio no tiene un plan asignado");
+
+      validateBillingMonth(requestedMonth, member, today);
+      const overlap = await findActiveOverlap(tx, member.id, requestedMonth, d.cycles);
+      if (overlap) throw overlapError(overlap);
+
+      const period = periodFromBillingMonth(requestedMonth, d.cycles);
+      const amount = d.amount ?? Number(member.plan.price) * d.cycles;
+      const isPaid = d.status === "PAID";
+
+      const payment = await tx.payment.create({
+        data: {
+          userId: member.id,
+          amount,
+          date: toISODate(d.date) || today,
+          method: d.method,
+          status: d.status,
+          note: d.note?.trim() || null,
+          cycles: d.cycles,
+          billingMonth: requestedMonth,
+          periodStart: period.start,
+          periodEnd: period.end,
+          credited: isPaid,
+        },
+      });
+
+      if (isPaid) await syncMemberBillingInTx(tx, member.id, today);
+      return tx.payment.findUnique({ where: { id: payment.id }, include: { user: true } });
     });
-    if (!member) throw notFound("Socio no encontrado");
-    if (member.role !== "MEMBER") throw badRequest("El usuario no es un socio");
 
-    const plan = member.plan;
-    const cycles = d.cycles;
-    const amount = d.amount ?? (plan ? Number(plan.price) * cycles : 0);
-
-    const payment = await prisma.payment.create({
-      data: {
-        userId: member.id,
-        amount,
-        date: toISODate(d.date) || todayISO(),
-        method: d.method,
-        status: d.status,
-        note: d.note?.trim() || null,
-        cycles,
-        credited: false,
-      },
-    });
-
-    if (d.status === "PAID") {
-      await creditPaymentIfNeeded(payment.id);
-    }
-
-    const fresh = await prisma.payment.findUnique({
-      where: { id: payment.id },
-      include: { user: true },
-    });
-    return res.status(201).json({ ok: true, data: serializePayment(fresh) });
+    return res.status(201).json({ ok: true, data: serializePayment(created, today) });
   }),
 );
 
@@ -117,6 +208,7 @@ const mineSchema = z.object({
   method: z.enum(METHOD),
   cycles: z.number().int().min(1).max(6).optional().default(1),
   note: z.string().optional().nullable(),
+  billingMonth: billingMonthSchema.optional(),
 });
 
 router.post(
@@ -126,37 +218,49 @@ router.post(
   validate(mineSchema),
   asyncHandler(async (req, res) => {
     const d = req.validated;
-    const user = await prisma.user.findUnique({ where: { id: req.user.id }, include: { plan: true } });
+    const today = todayISO();
 
-    const plan = user.plan;
-    const amount = plan ? Number(plan.price) * d.cycles : 0;
+    const pre = await getMemberForBilling(prisma, req.user.id);
+    if (!pre) throw notFound("Socio no encontrado");
+    if (!pre.plan) throw badRequest("No tenés un plan asignado. Comunicate con administración.");
+    const requestedMonth = d.billingMonth || defaultBillingMonthFor(pre, pre.payments, today);
 
-    // Mercado Pago es simulado: se acredita al instante.
-    // Efectivo / otra billetera: queda pendiente de confirmación del admin.
-    const status = d.method === "MERCADO_PAGO" ? "PAID" : "PENDING_CONFIRMATION";
+    const created = await prisma.$transaction(async (tx) => {
+      await lockMemberBilling(tx, req.user.id);
+      const member = await getMemberForBilling(tx, req.user.id);
+      if (!member || !member.plan) throw badRequest("No tenés un plan asignado");
 
-    const payment = await prisma.payment.create({
-      data: {
-        userId: req.user.id,
-        amount,
-        date: todayISO(),
-        method: d.method,
-        status,
-        note: d.note?.trim() || null,
-        cycles: d.cycles,
-        credited: false,
-      },
+      validateBillingMonth(requestedMonth, member, today);
+      const overlap = await findActiveOverlap(tx, member.id, requestedMonth, d.cycles);
+      if (overlap) throw overlapError(overlap);
+
+      // Mercado Pago es simulado: se acredita al instante.
+      // Efectivo / otra billetera: queda pendiente de confirmación del admin.
+      const status = d.method === "MERCADO_PAGO" ? "PAID" : "PENDING_CONFIRMATION";
+      const period = periodFromBillingMonth(requestedMonth, d.cycles);
+      const amount = Number(member.plan.price) * d.cycles;
+
+      const payment = await tx.payment.create({
+        data: {
+          userId: member.id,
+          amount,
+          date: today,
+          method: d.method,
+          status,
+          note: d.note?.trim() || null,
+          cycles: d.cycles,
+          billingMonth: requestedMonth,
+          periodStart: period.start,
+          periodEnd: period.end,
+          credited: status === "PAID",
+        },
+      });
+
+      if (status === "PAID") await syncMemberBillingInTx(tx, member.id, today);
+      return tx.payment.findUnique({ where: { id: payment.id }, include: { user: true } });
     });
 
-    if (status === "PAID") {
-      await creditPaymentIfNeeded(payment.id);
-    }
-
-    const fresh = await prisma.payment.findUnique({
-      where: { id: payment.id },
-      include: { user: true },
-    });
-    return res.status(201).json({ ok: true, data: serializePayment(fresh) });
+    return res.status(201).json({ ok: true, data: serializePayment(created, today) });
   }),
 );
 
@@ -168,6 +272,7 @@ const editSchema = z.object({
   note: z.string().nullable().optional(),
   cycles: z.number().int().min(1).max(12).optional(),
   date: z.string().optional(),
+  billingMonth: billingMonthSchema.optional(),
   planId: z.number().int().positive().optional(),
 });
 
@@ -179,47 +284,60 @@ router.patch(
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
     const d = req.validated;
+    const today = todayISO();
 
-    const payment = await prisma.payment.findUnique({ where: { id }, include: { user: true } });
-    if (!payment) throw notFound("Cobro no encontrado");
+    const updated = await prisma.$transaction(async (tx) => {
+      const pre = await tx.payment.findUnique({ where: { id } });
+      if (!pre) throw notFound("Cobro no encontrado");
+      await lockMemberBilling(tx, pre.userId);
 
-    const data = {};
-    if (d.amount !== undefined) data.amount = d.amount;
-    if (d.method !== undefined) data.method = d.method;
-    if (d.status !== undefined) data.status = d.status;
-    if (d.note !== undefined) data.note = d.note?.trim() || null;
-    if (d.cycles !== undefined) data.cycles = d.cycles;
-    if (d.date !== undefined) data.date = toISODate(d.date) || payment.date;
+      const payment = await tx.payment.findUnique({ where: { id } });
+      if (!payment) throw notFound("Cobro no encontrado");
+      const member = await getMemberForBilling(tx, payment.userId);
+      if (!member) throw notFound("Socio no encontrado");
 
-    const cycles = d.cycles ?? payment.cycles;
-
-    // Cambio de plan: recalcula importe (precio nuevo × cuotas) y período.
-    if (d.planId !== undefined && d.planId !== payment.user.planId) {
-      const plan = await prisma.plan.findUnique({ where: { id: d.planId } });
-      if (!plan) throw badRequest("Plan inválido");
-      data.amount = d.amount ?? Number(plan.price) * cycles;
-      data.credited = false;
-      await prisma.user.update({
-        where: { id: payment.userId },
-        data: {
-          planId: plan.id,
-          periodStart: todayISO(),
-          periodEnd: addDaysISO(todayISO(), plan.durationDays * cycles),
-        },
+      const currentMonth = paymentBillingMonth(payment, today);
+      const newMonth = d.billingMonth ?? currentMonth;
+      const newCycles = d.cycles ?? payment.cycles;
+      const newStatus = d.status ?? payment.status;
+      validateBillingMonth(newMonth, member, today, {
+        allowBeforeStart: newMonth === currentMonth,
       });
-    }
 
-    await prisma.payment.update({ where: { id }, data });
+      if (BLOCKING_STATUSES.includes(newStatus)) {
+        const overlap = await findActiveOverlap(tx, member.id, newMonth, newCycles, id);
+        if (overlap) throw overlapError(overlap);
+      }
 
-    // Si quedó como Pagado y no acreditó, acredita ahora.
-    const shouldCredit = (d.status ?? payment.status) === "PAID";
-    if (shouldCredit) {
-      const p = await prisma.payment.findUnique({ where: { id } });
-      if (p && !p.credited) await creditPaymentIfNeeded(id);
-    }
+      const period = periodFromBillingMonth(newMonth, newCycles);
+      const data = {
+        method: d.method ?? payment.method,
+        status: newStatus,
+        note: d.note !== undefined ? d.note?.trim() || null : payment.note,
+        cycles: newCycles,
+        date: d.date !== undefined ? toISODate(d.date) || payment.date : payment.date,
+        billingMonth: newMonth,
+        periodStart: period.start,
+        periodEnd: period.end,
+        credited: newStatus === "PAID",
+      };
 
-    const fresh = await prisma.payment.findUnique({ where: { id }, include: { user: true } });
-    return res.json({ ok: true, data: serializePayment(fresh) });
+      // Cambio de plan: recalcula el importe (precio nuevo × cuotas).
+      if (d.planId !== undefined && d.planId !== member.planId) {
+        const plan = await tx.plan.findUnique({ where: { id: d.planId } });
+        if (!plan) throw badRequest("Plan inválido");
+        await tx.user.update({ where: { id: member.id }, data: { planId: plan.id } });
+        data.amount = d.amount ?? Number(plan.price) * newCycles;
+      } else if (d.amount !== undefined) {
+        data.amount = d.amount;
+      }
+
+      await tx.payment.update({ where: { id }, data });
+      await syncMemberBillingInTx(tx, member.id, today);
+      return tx.payment.findUnique({ where: { id }, include: { user: true } });
+    });
+
+    return res.json({ ok: true, data: serializePayment(updated, today) });
   }),
 );
 
@@ -230,18 +348,44 @@ router.post(
   requireRole("ADMIN"),
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    const payment = await prisma.payment.findUnique({ where: { id }, include: { user: true } });
-    if (!payment) throw notFound("Cobro no encontrado");
+    const today = todayISO();
 
-    if (!["PENDING_CONFIRMATION", "PENDING"].includes(payment.status)) {
-      throw badRequest("Solo se pueden confirmar pagos pendientes");
-    }
+    const fresh = await prisma.$transaction(async (tx) => {
+      const pre = await tx.payment.findUnique({ where: { id } });
+      if (!pre) throw notFound("Cobro no encontrado");
+      await lockMemberBilling(tx, pre.userId);
 
-    await prisma.payment.update({ where: { id }, data: { status: "PAID" } });
-    await creditPaymentIfNeeded(id);
+      const payment = await tx.payment.findUnique({ where: { id }, include: { user: true } });
+      if (!payment) throw notFound("Cobro no encontrado");
+      if (!["PENDING_CONFIRMATION", "PENDING"].includes(payment.status)) {
+        throw badRequest("Solo se pueden confirmar pagos pendientes");
+      }
 
-    const fresh = await prisma.payment.findUnique({ where: { id }, include: { user: true } });
-    return res.json({ ok: true, data: serializePayment(fresh) });
+      const month = paymentBillingMonth(payment, today);
+      const overlap = await findActiveOverlap(tx, payment.userId, month, payment.cycles, id);
+      if (overlap) {
+        if (overlap.payment.status === "PAID") throw overlapError(overlap);
+        throw conflict(
+          `Ya existe otro pago pendiente para ${monthLabel(overlap.month) || "ese período"}. Rechazalo antes de confirmar este.`,
+        );
+      }
+
+      const period = periodFromBillingMonth(month, payment.cycles);
+      await tx.payment.update({
+        where: { id },
+        data: {
+          status: "PAID",
+          billingMonth: month,
+          periodStart: period.start,
+          periodEnd: period.end,
+          credited: true,
+        },
+      });
+      await syncMemberBillingInTx(tx, payment.userId, today);
+      return tx.payment.findUnique({ where: { id }, include: { user: true } });
+    });
+
+    return res.json({ ok: true, data: serializePayment(fresh, today) });
   }),
 );
 
@@ -252,15 +396,26 @@ router.post(
   requireRole("ADMIN"),
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    const payment = await prisma.payment.findUnique({ where: { id } });
-    if (!payment) throw notFound("Cobro no encontrado");
+    const today = todayISO();
 
-    const updated = await prisma.payment.update({
-      where: { id },
-      data: { status: "REJECTED" },
-      include: { user: true },
+    const updated = await prisma.$transaction(async (tx) => {
+      const pre = await tx.payment.findUnique({ where: { id } });
+      if (!pre) throw notFound("Cobro no encontrado");
+      await lockMemberBilling(tx, pre.userId);
+      const payment = await tx.payment.findUnique({ where: { id } });
+      if (!payment) throw notFound("Cobro no encontrado");
+      if (payment.status === "PAID") {
+        throw badRequest("No se puede rechazar un pago ya confirmado. Editalo si necesitás corregirlo.");
+      }
+      await tx.payment.update({
+        where: { id },
+        data: { status: "REJECTED", credited: false },
+      });
+      await syncMemberBillingInTx(tx, payment.userId, today);
+      return tx.payment.findUnique({ where: { id }, include: { user: true } });
     });
-    return res.json({ ok: true, data: serializePayment(updated) });
+
+    return res.json({ ok: true, data: serializePayment(updated, today) });
   }),
 );
 

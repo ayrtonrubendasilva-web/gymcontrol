@@ -1,28 +1,46 @@
 // ── Serializadores: convierten registros de Prisma a la forma que usa el front ──
-import { membershipStatus } from "./dates.js";
+import { todayISO } from "./dates.js";
+import { computeMemberBilling, paymentPeriod } from "./billing.js";
 
 const money = (n) => Number(n ?? 0);
 
-export function serializeUser(user) {
+export function serializeUser(user, today = todayISO()) {
   if (!user) return null;
-  return {
+  const base = {
     id: user.id,
     name: user.name,
     dni: user.dni,
-    phone: user.phone,
+    phone: user.phone || null,
     role: user.role,
     status: user.status,
-    membershipStatus: membershipStatus(user),
+    deactivatedManually: Boolean(user.deactivatedManually),
     specialty: user.specialty || null,
     planId: user.planId,
     planName: user.plan?.name || null,
     joinedAt: user.joinedAt,
-    periodStart: user.periodStart,
-    periodEnd: user.periodEnd,
     routineId: user.routineId,
     routineName: user.routine?.name || null,
     mustChangePin: user.mustChangePin,
     createdAt: user.createdAt,
+  };
+
+  if (user.role !== "MEMBER") {
+    return {
+      ...base,
+      membershipStatus: user.status === "INACTIVE" ? "Inactivo" : "Activo",
+      periodStart: user.periodStart,
+      periodEnd: user.periodEnd,
+      feeStatus: null,
+      feeStatusLabel: null,
+    };
+  }
+
+  const billing = computeMemberBilling(user, user.payments || [], today);
+  return {
+    ...base,
+    ...billing,
+    // La UI muestra siempre los textos en español; los códigos quedan solo para lógica interna.
+    status: billing.effectiveStatus,
   };
 }
 
@@ -39,20 +57,25 @@ export function serializePlan(plan) {
   };
 }
 
-export function serializePayment(p) {
+export function serializePayment(p, today = todayISO()) {
   if (!p) return null;
+  const period = paymentPeriod(p, today);
   return {
     id: p.id,
     userId: p.userId,
     memberId: p.userId,
     memberName: p.user?.name || "Socio eliminado",
     memberDni: p.user?.dni || null,
+    memberPhone: p.user?.phone || null,
     amount: money(p.amount),
     date: p.date,
     method: p.method,
     status: p.status,
     note: p.note,
     cycles: p.cycles,
+    billingMonth: period.billingMonth,
+    periodStart: period.start,
+    periodEnd: period.end,
     credited: p.credited,
   };
 }
@@ -89,6 +112,7 @@ export function serializeAttendance(a) {
     memberId: a.userId,
     memberName: a.user?.name || "Socio eliminado",
     memberDni: a.user?.dni || null,
+    memberPhone: a.user?.phone || null,
     date: a.date,
     time: a.time,
     method: a.method,
@@ -103,6 +127,7 @@ export function serializeEvaluation(e) {
     memberId: e.userId,
     memberName: e.user?.name || "Socio eliminado",
     memberDni: e.user?.dni || null,
+    memberPhone: e.user?.phone || null,
     date: e.date,
     weight: e.weight,
     height: e.height,

@@ -2,12 +2,26 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { normalizePhone, generatePin, hashPin } from "../lib/auth.js";
-import { asyncHandler, validate, badRequest, forbidden } from "../lib/http.js";
+import { asyncHandler, validate, badRequest } from "../lib/http.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { serializeUser } from "../lib/serialize.js";
-import { todayISO, addDaysISO, toISODate, membershipStatus } from "../lib/dates.js";
+import { todayISO, toISODate } from "../lib/dates.js";
+import {
+  USER_BILLING_INCLUDE,
+  computeMemberBilling,
+  syncAllMembersBilling,
+  syncMemberBillingInTx,
+} from "../lib/billing.js";
 
 const router = Router();
+
+const MEMBER_DERIVED_STATUSES = [
+  "Al día",
+  "Cuota pendiente",
+  "Cuota vencida",
+  "Inactivo",
+  "Sin plan",
+];
 
 // ── Listar usuarios ─────────────────────────────────────────
 // Admin ve todos los roles; Profesor solo socios.
@@ -16,6 +30,8 @@ router.get(
   requireAuth,
   requireRole("ADMIN", "TEACHER"),
   asyncHandler(async (req, res) => {
+    await syncAllMembersBilling();
+    const today = todayISO();
     const { role, status, planId, q } = req.query;
 
     const where = {};
@@ -36,24 +52,24 @@ router.get(
 
     let users = await prisma.user.findMany({
       where,
-      include: { plan: true, routine: true },
+      include: USER_BILLING_INCLUDE,
       orderBy: { name: "asc" },
     });
 
-    // Filtros derivados: "Activo", "Por vencer", "Vencido".
-    if (status === "Activo" || status === "Por vencer" || status === "Vencido") {
-      users = users.filter((u) => membershipStatus(u) === status);
+    // Filtros por estado de membresía en español.
+    if (MEMBER_DERIVED_STATUSES.includes(status)) {
+      users = users.filter((u) => serializeUser(u, today).membershipStatus === status);
     }
 
-    return res.json({ ok: true, data: users.map(serializeUser) });
+    return res.json({ ok: true, data: users.map((u) => serializeUser(u, today)) });
   }),
 );
 
 // ── Crear usuario (admin) ───────────────────────────────────
 const createSchema = z.object({
-  name: z.string().min(2),
-  dni: z.string().min(7),
-  phone: z.string().min(6),
+  name: z.string().trim().min(2, "El nombre debe tener al menos 2 caracteres"),
+  dni: z.string().min(4, "DNI inválido"),
+  phone: z.string().optional().nullable(),
   role: z.enum(["MEMBER", "TEACHER"]),
   planId: z.number().int().positive().optional().nullable(),
   routineId: z.number().int().positive().optional().nullable(),
@@ -71,20 +87,27 @@ router.post(
     const dni = normalizePhone(d.dni);
     const phone = normalizePhone(d.phone);
 
-    if (dni.length < 4) return res.status(400).json({ ok: false, error: "DNI inválido" });
+    if (dni.length < 4) throw badRequest("DNI inválido");
+    if (d.role === "TEACHER" && phone.length < 6) {
+      throw badRequest("El celular es obligatorio para profesores");
+    }
+    if (d.role === "MEMBER" && phone && phone.length < 6) {
+      throw badRequest("Celular inválido");
+    }
 
     // PIN inicial aleatorio y seguro. Se muestra una sola vez al admin.
     const pin = generatePin(6);
+    const today = todayISO();
 
     const data = {
       name: d.name.trim(),
       dni,
-      phone,
+      phone: phone || null,
       role: d.role,
       specialty: d.role === "TEACHER" ? d.specialty?.trim() || null : null,
       pinHash: await hashPin(pin),
       mustChangePin: true,
-      joinedAt: toISODate(d.joinedAt) || todayISO(),
+      joinedAt: toISODate(d.joinedAt) || today,
     };
 
     if (d.role === "MEMBER") {
@@ -92,15 +115,22 @@ router.post(
       data.routineId = d.routineId ?? null;
       if (d.planId) {
         const plan = await prisma.plan.findUnique({ where: { id: d.planId } });
-        if (plan) {
-          data.periodStart = todayISO();
-          data.periodEnd = addDaysISO(todayISO(), plan.durationDays);
-        }
+        if (!plan) throw badRequest("Plan inválido");
       }
+      // El período y el estado se calculan automáticamente según la regla mensual.
+      data.periodStart = null;
+      data.periodEnd = null;
     }
 
-    const user = await prisma.user.create({ data, include: { plan: true, routine: true } });
-    return res.status(201).json({ ok: true, data: { user: serializeUser(user), pin } });
+    const created = await prisma.user.create({ data });
+    if (d.role === "MEMBER") {
+      await syncMemberBillingInTx(prisma, created.id, today);
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: created.id },
+      include: USER_BILLING_INCLUDE,
+    });
+    return res.status(201).json({ ok: true, data: { user: serializeUser(user, today), pin } });
   }),
 );
 
@@ -111,25 +141,27 @@ router.get(
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
     // Un socio solo puede ver su propia ficha.
-    if (req.user.role === "MEMBER" && req.user.id !== id) return res.status(403).json({ ok: false, error: "No autorizado" });
-    const user = await prisma.user.findUnique({ where: { id }, include: { plan: true, routine: true } });
+    if (req.user.role === "MEMBER" && req.user.id !== id) {
+      return res.status(403).json({ ok: false, error: "No autorizado" });
+    }
+    await syncAllMembersBilling();
+    const today = todayISO();
+    const user = await prisma.user.findUnique({ where: { id }, include: USER_BILLING_INCLUDE });
     if (!user) return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
-    return res.json({ ok: true, data: serializeUser(user) });
+    return res.json({ ok: true, data: serializeUser(user, today) });
   }),
 );
 
 // ── Editar usuario (admin) ──────────────────────────────────
 const updateSchema = z.object({
-  name: z.string().min(2).optional(),
-  dni: z.string().min(7).optional(),
-  phone: z.string().min(6).optional(),
+  name: z.string().trim().min(2).optional(),
+  dni: z.string().min(4).optional(),
+  phone: z.string().optional().nullable(),
   status: z.enum(["ACTIVE", "INACTIVE"]).optional(),
   planId: z.number().int().positive().nullable().optional(),
   routineId: z.number().int().positive().nullable().optional(),
   specialty: z.string().nullable().optional(),
   joinedAt: z.string().optional().nullable(),
-  periodStart: z.string().optional().nullable(),
-  periodEnd: z.string().optional().nullable(),
 });
 
 router.patch(
@@ -146,70 +178,90 @@ router.patch(
     const data = {};
 
     if (d.name !== undefined) data.name = d.name.trim();
-    if (d.phone !== undefined) data.phone = normalizePhone(d.phone);
-    if (d.status !== undefined) data.status = d.status;
+    if (d.phone !== undefined) {
+      const phone = normalizePhone(d.phone);
+      if (existing.role === "MEMBER") {
+        if (phone && phone.length < 6) throw badRequest("Celular inválido");
+        data.phone = phone || null;
+      } else {
+        if (phone.length < 6) throw badRequest("El celular es obligatorio");
+        data.phone = phone;
+      }
+    }
+    if (d.status !== undefined) {
+      if (existing.role === "MEMBER") {
+        // Para socios, el estado se rige por la regla de pago. Un cambio manual
+        // equivale a dar de baja o rehabilitar la cuenta (baja manual).
+        data.deactivatedManually = d.status === "INACTIVE";
+      } else {
+        data.status = d.status;
+      }
+    }
     if (d.routineId !== undefined) data.routineId = d.routineId;
     if (d.specialty !== undefined) data.specialty = d.specialty?.trim() || null;
     if (d.joinedAt !== undefined) data.joinedAt = toISODate(d.joinedAt) || null;
 
     if (d.dni !== undefined) {
       // El DNI es solo un identificador; NO se usa para derivar el PIN.
-      data.dni = normalizePhone(d.dni);
+      const dni = normalizePhone(d.dni);
+      if (dni.length < 4) throw badRequest("DNI inválido");
+      data.dni = dni;
     }
 
-    // Cambio de plan: se recalcula el período (empieza hoy + días del plan)
-    // salvo que el admin indique fechas explícitas.
-    const planChanged = d.planId !== undefined && d.planId !== existing.planId;
     if (d.planId !== undefined) {
-      data.planId = d.planId;
-      if (planChanged && d.periodStart === undefined && d.periodEnd === undefined) {
-        const plan = d.planId ? await prisma.plan.findUnique({ where: { id: d.planId } }) : null;
-        if (plan) {
-          data.periodStart = todayISO();
-          data.periodEnd = addDaysISO(todayISO(), plan.durationDays);
-        } else {
-          data.periodStart = null;
-          data.periodEnd = null;
-        }
+      if (d.planId !== null && d.planId !== existing.planId) {
+        const plan = await prisma.plan.findUnique({ where: { id: d.planId } });
+        if (!plan) throw badRequest("Plan inválido");
       }
+      data.planId = d.planId;
     }
 
-    if (d.periodStart !== undefined) data.periodStart = toISODate(d.periodStart) || null;
-    if (d.periodEnd !== undefined) data.periodEnd = toISODate(d.periodEnd) || null;
-
-    const user = await prisma.user.update({ where: { id }, data, include: { plan: true, routine: true } });
-    return res.json({ ok: true, data: serializeUser(user) });
+    await prisma.user.update({ where: { id }, data });
+    const today = todayISO();
+    if (existing.role === "MEMBER") {
+      await syncMemberBillingInTx(prisma, id, today);
+    }
+    const user = await prisma.user.findUnique({ where: { id }, include: USER_BILLING_INCLUDE });
+    return res.json({ ok: true, data: serializeUser(user, today) });
   }),
 );
 
-// ── Baja (soft delete) ──────────────────────────────────────
+// ── Baja (soft delete / baja manual) ────────────────────────
 router.delete(
   "/:id",
   requireAuth,
   requireRole("ADMIN"),
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    const user = await prisma.user.update({
-      where: { id },
-      data: { status: "INACTIVE" },
-      include: { plan: true, routine: true },
-    });
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
+    const data =
+      existing.role === "MEMBER"
+        ? { deactivatedManually: true, status: "INACTIVE" }
+        : { status: "INACTIVE" };
+    await prisma.user.update({ where: { id }, data });
+    const user = await prisma.user.findUnique({ where: { id }, include: USER_BILLING_INCLUDE });
     return res.json({ ok: true, data: serializeUser(user) });
   }),
 );
 
-// ── Reactivar ───────────────────────────────────────────────
+// ── Reactivar cuenta / quitar baja manual ───────────────────
 router.post(
   "/:id/reactivate",
   requireAuth,
   requireRole("ADMIN"),
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    const user = await prisma.user.update({
-      where: { id },
-      data: { status: "ACTIVE" },
-      include: { plan: true, routine: true },
-    });
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
+    if (existing.role === "MEMBER") {
+      await prisma.user.update({ where: { id }, data: { deactivatedManually: false } });
+      // La regla de pagos vuelve a decidir si queda activo o con cuota vencida.
+      await syncMemberBillingInTx(prisma, id, todayISO());
+    } else {
+      await prisma.user.update({ where: { id }, data: { status: "ACTIVE" } });
+    }
+    const user = await prisma.user.findUnique({ where: { id }, include: USER_BILLING_INCLUDE });
     return res.json({ ok: true, data: serializeUser(user) });
   }),
 );
@@ -245,11 +297,16 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
-    if (req.user.role === "MEMBER" && req.user.id !== id) return res.status(403).json({ ok: false, error: "No autorizado" });
+    if (req.user.role === "MEMBER" && req.user.id !== id) {
+      return res.status(403).json({ ok: false, error: "No autorizado" });
+    }
 
     const user = await prisma.user.findUnique({
       where: { id },
-      include: { routine: { include: { days: { include: { exercises: true } } } }, customRoutineDays: { include: { exercises: true } } },
+      include: {
+        routine: { include: { days: { include: { exercises: true } } } },
+        customRoutineDays: { include: { exercises: true } },
+      },
     });
     if (!user) return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
 
@@ -264,23 +321,27 @@ router.get(
               desc: user.routine.desc,
               days: user.routine.days.map((d) => ({
                 day: d.day,
-                exercises: [...d.exercises].sort((a, b) => a.order - b.order).map((e) => ({
-                  name: e.name,
-                  sets: e.sets,
-                  reps: e.reps,
-                  restSeconds: e.restSeconds,
-                })),
+                exercises: [...d.exercises]
+                  .sort((a, b) => a.order - b.order)
+                  .map((e) => ({
+                    name: e.name,
+                    sets: e.sets,
+                    reps: e.reps,
+                    restSeconds: e.restSeconds,
+                  })),
               })),
             }
           : null,
         customDays: user.customRoutineDays.map((d) => ({
           day: d.day,
-          exercises: [...d.exercises].sort((a, b) => a.order - b.order).map((e) => ({
-            name: e.name,
-            sets: e.sets,
-            reps: e.reps,
-            restSeconds: e.restSeconds,
-          })),
+          exercises: [...d.exercises]
+            .sort((a, b) => a.order - b.order)
+            .map((e) => ({
+              name: e.name,
+              sets: e.sets,
+              reps: e.reps,
+              restSeconds: e.restSeconds,
+            })),
         })),
       },
     });
@@ -352,7 +413,7 @@ router.put(
 
     const updated = await prisma.user.findUnique({
       where: { id },
-      include: { routine: true },
+      include: USER_BILLING_INCLUDE,
     });
     return res.json({ ok: true, data: serializeUser(updated) });
   }),

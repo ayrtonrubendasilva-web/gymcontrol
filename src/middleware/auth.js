@@ -18,7 +18,9 @@ export async function requireAuth(req, _res, next) {
     const user = await prisma.user.findUnique({ where: { id: Number(payload.sub) } });
     if (!user) return next(unauthorized("Usuario inexistente"));
 
-    if (user.status === "INACTIVE") {
+    // La baja manual bloquea la sesión. Un socio con cuota vencida puede seguir
+    // usando la app para consultar su estado y regularizar el pago.
+    if (user.deactivatedManually || (user.role !== "MEMBER" && user.status === "INACTIVE")) {
       return next(forbidden("Tu cuenta está dada de baja"));
     }
 

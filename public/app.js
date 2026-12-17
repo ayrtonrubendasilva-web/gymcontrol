@@ -96,18 +96,34 @@ const PAY_METHOD = {
   CASH: "Efectivo",
   OTHER_WALLET: "Otra billetera",
 };
+const PAY_METHOD_OPTIONS = [
+  { value: "MERCADO_PAGO", label: "Mercado Pago" },
+  { value: "CASH", label: "Efectivo" },
+  { value: "OTHER_WALLET", label: "Otra billetera" },
+];
+const PAY_STATUS_OPTIONS = [
+  { value: "PAID", label: "Pagado" },
+  { value: "PENDING_CONFIRMATION", label: "Pendiente de confirmación" },
+  { value: "OVERDUE", label: "Vencido" },
+  { value: "REJECTED", label: "Rechazado" },
+];
+const MEMBER_STATUSES = ["Al día", "Cuota pendiente", "Cuota vencida", "Inactivo", "Sin plan"];
 const ROLE_LABEL = { ADMIN: "Administrador", TEACHER: "Profesor", MEMBER: "Socio" };
 
 const badge = (label, cls) => `<span class="badge ${cls}">${esc(label)}</span>`;
 
 function statusBadge(user) {
+  const label = user.membershipStatus || (user.status === "INACTIVE" ? "Inactivo" : "Activo");
   const map = {
+    "Al día": "active",
     Activo: "active",
-    "Por vencer": "warning",
+    "Cuota pendiente": "warning",
+    "Cuota vencida": "expired",
     Vencido: "expired",
     Inactivo: "inactive",
+    "Sin plan": "info",
   };
-  return badge(user.membershipStatus || user.status, map[user.membershipStatus] || "info");
+  return badge(label, map[label] || "info");
 }
 
 function payStatusBadge(status) {
@@ -118,8 +134,105 @@ function payStatusBadge(status) {
     OVERDUE: "expired",
     REJECTED: "rejected",
   };
-  return badge(PAY_STATUS[status] || status, map[status] || "info");
+  return badge(PAY_STATUS[status] || "Desconocido", map[status] || "info");
 }
+
+const methodLabel = (method) => PAY_METHOD[method] || "Otro";
+const attendanceMethodLabel = (method) => (method === "QR" ? "Código QR" : "Recepción (DNI)");
+const phoneLabel = (phone) => (phone ? String(phone) : "Sin teléfono");
+
+function audienceLabel(audience) {
+  const a = String(audience || "");
+  if (a === "all") return "Todos los socios";
+  if (a === "expired") return "Socios con cuota vencida";
+  if (a.startsWith("plan:")) return `Socios del plan ${a.slice(5)}`;
+  if (a.startsWith("member:")) {
+    const m = state.members.find((x) => String(x.id) === a.slice(7));
+    return m ? `Socio: ${m.name}` : "Socio específico";
+  }
+  return "Destinatarios generales";
+}
+
+// Número para wa.me: completa automáticamente el prefijo móvil de Argentina.
+function whatsappNumber(raw) {
+  let d = String(raw || "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("549")) return d;
+  if (d.startsWith("54")) {
+    const rest = d.slice(2);
+    if (rest.startsWith("9")) return `54${rest}`;
+    if (rest.length === 10) return `549${rest}`;
+    return d;
+  }
+  if (d.length === 10) return `549${d}`;
+  return d;
+}
+
+// Botón de WhatsApp: abre wa.me sin mensaje automático; si no hay teléfono, avisa.
+function waButton(member) {
+  const name = esc(member?.name || "socio");
+  const num = whatsappNumber(member?.phone);
+  if (num) {
+    return `<a class="btn small wa-btn" href="https://wa.me/${esc(num)}" target="_blank" rel="noopener noreferrer" title="Abrir chat de WhatsApp" aria-label="WhatsApp de ${name}">WhatsApp</a>`;
+  }
+  return `<button type="button" class="btn small wa-btn" data-action="whatsapp-missing" data-name="${name}" title="Sin teléfono registrado" aria-label="WhatsApp de ${name}">WhatsApp</button>`;
+}
+
+// ── Períodos mensuales (para el modal de cobro) ──
+const monthPad = (n) => String(n).padStart(2, "0");
+function addMonthsKey(monthKey, count) {
+  const [y, m] = String(monthKey).split("-").map(Number);
+  const idx = y * 12 + (m - 1) + Number(count || 0);
+  return `${Math.floor(idx / 12)}-${monthPad((idx % 12) + 1)}`;
+}
+function monthLabel(monthKey) {
+  const [y, m] = String(monthKey || "").split("-").map(Number);
+  if (!y || !m) return "—";
+  const txt = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric", timeZone: "UTC" }).format(
+    new Date(Date.UTC(y, m - 1, 1)),
+  );
+  return txt.charAt(0).toUpperCase() + txt.slice(1);
+}
+const monthStartISO = (monthKey) => `${monthKey}-01`;
+function monthEndISO(monthKey) {
+  const [y, m] = String(monthKey).split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${monthKey}-${monthPad(last)}`;
+}
+function billingMonthOptions(member, selected = null) {
+  const current = member?.currentMonth || todayISO().slice(0, 7);
+  let min = current;
+  for (const c of [member?.billingStartMonth, member?.oldestUnpaidMonth, selected]) {
+    if (c && /^\d{4}-\d{2}$/.test(c) && c < min) min = c;
+  }
+  let maxBase = current;
+  for (const c of [member?.nextDueMonth, selected]) {
+    if (c && /^\d{4}-\d{2}$/.test(c) && c > maxBase) maxBase = c;
+  }
+  const max = addMonthsKey(maxBase, 12);
+  const out = [];
+  for (let m = min; m <= max; m = addMonthsKey(m, 1)) out.push({ value: m, label: monthLabel(m) });
+  return out;
+}
+function defaultBillingMonth(member) {
+  return member?.oldestUnpaidMonth || member?.nextDueMonth || member?.currentMonth || todayISO().slice(0, 7);
+}
+function billingPeriodRange(monthKey, cycles = 1) {
+  if (!/^\d{4}-\d{2}$/.test(String(monthKey || ""))) return "—";
+  const start = monthStartISO(monthKey);
+  const end = monthEndISO(addMonthsKey(monthKey, Math.max(1, Number(cycles || 1)) - 1));
+  return `${fmtDate(start)} al ${fmtDate(end)}`;
+}
+// Clase visual para el estado de cuota del socio.
+function feeClass(m) {
+  const f = m?.feeStatus || (m?.membershipStatus === "Al día" ? "AL_DIA" : "");
+  if (f === "AL_DIA") return "ok";
+  if (f === "PENDIENTE") return "warn";
+  if (f === "VENCIDA") return "bad";
+  return "muted";
+}
+const memberPhoneText = (m) => (m?.phone ? String(m.phone) : "Sin teléfono");
 
 /* ===================== Estado global ========================= */
 const state = {
@@ -179,25 +292,40 @@ function bindModalInteractions(modal) {
   // Preview en vivo del modal de pago (admin)
   const payForm = modal.querySelector("#payment-form");
   if (payForm) {
+    const fillMonths = (member, selected = null) => {
+      const options = billingMonthOptions(member, selected);
+      const wanted = selected && options.some((o) => o.value === selected) ? selected : defaultBillingMonth(member);
+      payForm.billingMonth.innerHTML = options
+        .map((o) => `<option value="${o.value}" ${o.value === wanted ? "selected" : ""}>${esc(o.label)}</option>`)
+        .join("");
+      payForm.billingMonth.value = wanted;
+    };
     const update = () => {
+      if (!payForm.billingMonth.options.length) fillMonths(null);
       const userId = Number(payForm.userId.value);
-      const cycles = Number(payForm.cycles.value);
+      const cycles = Math.max(1, Number(payForm.cycles.value) || 1);
+      const month = payForm.billingMonth.value;
       const member = state.members.find((m) => m.id === userId);
       const plan = planOf(member);
-      const price = plan?.price || 0;
-      const days = plan?.durationDays || 30;
+      const price = Number(plan?.price || 0);
       const set = (sel, v) => { const el = modal.querySelector(sel); if (el) el.textContent = v; };
-      set("#payment-plan-label", plan?.name || "—");
-      set("#payment-plan-days", `${days} días`);
-      set("#payment-total-days", `${days * cycles} días`);
+      set("#payment-plan-label", plan?.name || "Sin plan");
+      set("#payment-plan-price", plan ? `${money(price)} por cuota` : "—");
+      set("#payment-period", `${monthLabel(month)} · ${billingPeriodRange(month, cycles)}`);
       set("#payment-total-amount", money(price * cycles));
-      if (!payForm.dataset.id) {
-        const amt = payForm.querySelector('[name="amount"]');
-        if (amt && !amt.value) amt.placeholder = String(price * cycles);
+      const amt = payForm.querySelector('[name="amount"]');
+      if (amt && !payForm.dataset.id) {
+        amt.placeholder = `${price * cycles}`;
       }
     };
-    payForm.userId?.addEventListener("change", update);
+    fillMonths(state.members.find((m) => m.id === Number(payForm.userId.value)) || null);
+    payForm.userId?.addEventListener("change", () => {
+      const member = state.members.find((m) => m.id === Number(payForm.userId.value));
+      fillMonths(member);
+      update();
+    });
     payForm.cycles?.addEventListener("change", update);
+    payForm.billingMonth?.addEventListener("change", update);
     update();
   }
 
@@ -205,16 +333,17 @@ function bindModalInteractions(modal) {
   const myPayForm = modal.querySelector("#member-payment-form");
   if (myPayForm) {
     const update = () => {
-      const cycles = Number(myPayForm.cycles.value);
+      const cycles = Math.max(1, Number(myPayForm.cycles.value) || 1);
+      const month = myPayForm.billingMonth.value;
       const plan = planOf(state.user);
-      const price = plan?.price || 0;
-      const days = plan?.durationDays || 30;
-      const daysEl = modal.querySelector("#member-payment-days");
-      const totalEl = modal.querySelector("#member-payment-total");
-      if (daysEl) daysEl.textContent = `${days * cycles} días`;
-      if (totalEl) totalEl.textContent = money(price * cycles);
+      const price = Number(plan?.price || 0);
+      const set = (sel, v) => { const el = modal.querySelector(sel); if (el) el.textContent = v; };
+      set("#member-payment-price", plan ? `${money(price)} por cuota` : "—");
+      set("#member-payment-period", `${monthLabel(month)} · ${billingPeriodRange(month, cycles)}`);
+      set("#member-payment-total", money(price * cycles));
     };
     myPayForm.cycles?.addEventListener("change", update);
+    myPayForm.billingMonth?.addEventListener("change", update);
     update();
   }
 
@@ -285,13 +414,15 @@ async function loadAll() {
     ]);
     Object.assign(state, { members, teachers: [], payments: [], attendance, evaluations, announcements, stats });
   } else {
-    const [payments, attendance, evaluations, announcements, myRoutine] = await Promise.all([
+    const [payments, attendance, evaluations, announcements, myRoutine, me] = await Promise.all([
       api.get("/api/payments/mine"),
       api.get("/api/attendance"),
       api.get("/api/evaluations"),
       api.get("/api/announcements"),
       api.get(`/api/users/${state.user.id}/routine`),
+      api.get("/api/auth/me"),
     ]);
+    state.user = me;
     Object.assign(state, { members: [], teachers: [], payments, attendance, evaluations, announcements, myRoutine });
   }
 }
@@ -304,7 +435,7 @@ async function refresh() {
 /* ====================== Navegación =========================== */
 const NAV = {
   ADMIN: [
-    ["dashboard", "⌂", "Dashboard"],
+    ["dashboard", "⌂", "Panel general"],
     ["members", "♙", "Socios"],
     ["teachers", "♟", "Profesores"],
     ["payments", "$", "Cobros y vencimientos"],
@@ -316,7 +447,7 @@ const NAV = {
     ["access", "⌁", "Control de acceso"],
   ],
   TEACHER: [
-    ["dashboard", "⌂", "Dashboard"],
+    ["dashboard", "⌂", "Panel general"],
     ["routines", "◈", "Rutinas"],
     ["members", "♙", "Socios y rutinas"],
     ["evaluations", "◒", "Evaluaciones"],
@@ -328,12 +459,15 @@ const NAV = {
     ["my-payments", "$", "Mis pagos"],
     ["my-routine", "◈", "Mi rutina"],
     ["my-attendance", "✓", "Mis asistencias"],
-    ["access", "⌁", "Registrar asistencia"],
+    ["access", "⌁", "Mi acceso"],
   ],
 };
 
 /* ========================= Login ============================= */
 function renderLogin(error) {
+  pageCleanup.forEach((fn) => fn());
+  pageCleanup = [];
+  document.body.classList.remove("reception-mode");
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="login-shell">
@@ -380,6 +514,9 @@ function renderLogin(error) {
 }
 
 function renderChangePin(error) {
+  pageCleanup.forEach((fn) => fn());
+  pageCleanup = [];
+  document.body.classList.remove("reception-mode");
   const app = document.getElementById("app");
   app.innerHTML = `
     <div class="login-shell">
@@ -443,7 +580,7 @@ function shell() {
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <div class="brand-mark"><img src="logo.png" alt="GC" /></div>
-        <div><b>GYMCONTROL</b><small>SMART FITNESS OS</small></div>
+        <div><b>GYMCONTROL</b><small>GESTIÓN INTELIGENTE</small></div>
       </div>
       <div class="nav-label">${role === "ADMIN" ? "Administración" : role === "TEACHER" ? "Área deportiva" : "Mi espacio"}</div>
       ${links.map((n) => `<button class="nav-btn ${state.page === n[0] ? "active" : ""}" data-page="${n[0]}"><span class="nav-icon">${n[1]}</span>${n[2]}</button>`).join("")}
@@ -451,7 +588,7 @@ function shell() {
         <small>${ROLE_LABEL[role]}</small>
         <div style="display:flex;align-items:center;gap:8px">
           <div class="avatar">${initials(state.user.name)}</div>
-          <div><b style="font-size:12px">${esc(state.user.name)}</b><small>${esc(state.user.phone)}</small></div>
+          <div><b style="font-size:12px">${esc(state.user.name)}</b><small>${esc(state.user.phone || "Sin teléfono")}</small></div>
         </div>
         <button class="btn small" data-action="change-pin" style="width:100%;margin-top:10px">Cambiar PIN</button>
         <button class="btn small" data-action="logout" style="width:100%;margin-top:8px">Cerrar sesión</button>
@@ -459,7 +596,7 @@ function shell() {
     </aside>
     <main class="main">
       <header class="topbar">
-        <div><button class="mobile-menu" id="mobile-menu">☰</button><span class="crumb">GYMCONTROL / <strong>${esc((links.find((x) => x[0] === state.page) || [])[2] || "Dashboard")}</strong></span></div>
+        <div><button class="mobile-menu" id="mobile-menu">☰</button><span class="crumb">GYMCONTROL / <strong>${esc((links.find((x) => x[0] === state.page) || [])[2] || "Panel general")}</strong></span></div>
         <div class="top-actions">
           <div class="user-chip"><div class="avatar">${initials(state.user.name)}</div><div><b>${esc(state.user.name)}</b><small>${ROLE_LABEL[role]}</small></div></div>
         </div>
@@ -477,12 +614,20 @@ function stat(label, value, foot, icon, cls = "") {
   return `<div class="stat-card"><div class="stat-top"><span>${esc(label)}</span><span class="stat-icon">${icon}</span></div><div class="stat-value ${cls}">${esc(value)}</div><div class="stat-foot">${esc(foot)}</div></div>`;
 }
 
+// Funciones de limpieza de la página actual (listeners globales, etc.).
+let pageCleanup = [];
+
 const render = () => {
+  pageCleanup.forEach((fn) => fn());
+  pageCleanup = [];
   const content = document.getElementById("content");
   if (!content) return;
+  const reception = state.page === "access" && state.user?.role !== "MEMBER";
+  document.body.classList.toggle("reception-mode", reception);
   content.innerHTML = PAGES[state.page] ? PAGES[state.page]() : "";
   updateNav();
   bindPage();
+  if (reception) document.getElementById("access-dni")?.focus({ preventScroll: true });
 };
 
 // Mantiene sincronizado el menú lateral y el breadcrumb con la página actual.
@@ -493,7 +638,7 @@ function updateNav() {
   const crumb = document.querySelector(".crumb strong");
   if (crumb) {
     const links = NAV[state.user.role] || [];
-    crumb.textContent = (links.find((x) => x[0] === state.page) || [])[2] || "Dashboard";
+    crumb.textContent = (links.find((x) => x[0] === state.page) || [])[2] || "Panel general";
   }
 }
 
@@ -515,10 +660,12 @@ function dashboard() {
 function adminDashboard() {
   const s = state.stats || {};
   const todayCount = state.attendance.filter((a) => a.date === todayISO()).length;
+  const enabled = Number(s.members?.["Al día"] ?? 0) + Number(s.members?.["Cuota pendiente"] ?? 0);
+  const overdue = state.members.filter((m) => m.feeStatus === "VENCIDA");
   return (
-    heading("Panel general", `Buen día, ${state.user.name.split(" ")[0]}. 👋`, "Resumen operativo del gimnasio") +
-    `<div class="stats-grid">${stat("Socios activos", String(s.members?.Activo ?? 0), `${s.members?.total ?? 0} en total`, "♙", "positive")}${stat("Cobrado este mes", money(s.payments?.collectedThisMonth), `${s.payments?.collectedCount ?? 0} operaciones`, "↗", "positive")}${stat("Pendientes", money(s.payments?.pendingConfirmation), `${s.payments?.pendingCount ?? 0} pagos`, "◷", "warning")}${stat("Ingresos hoy", String(todayCount), "Registros de hoy", "✓", "positive")}</div>` +
-    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Estado de socios</h3><span>Distribución actual</span></div>${Object.entries(s.members || {}).filter(([k]) => k !== "total").map(([k, v]) => `<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:12px"><span>${k}</span><b>${v}</b></div><div class="progress"><i style="width:${(v / Math.max(s.members?.total, 1)) * 100}%"></i></div></div>`).join("")}</div><div class="card"><div class="card-head"><h3>Socios vencidos</h3><button class="link-btn" data-page="payments">Ver cobros →</button></div><div class="alert-list">${state.members.filter((m) => m.membershipStatus === "Vencido").slice(0, 5).map((m) => `<div class="alert"><span class="alert-icon">!</span><div><strong>${esc(m.name)}</strong><span>Vence ${fmtDate(m.periodEnd)}</span></div></div>`).join("") || '<p class="subtext">Sin socios vencidos 🎉</p>'}</div></div></div>`
+    heading("Panel general", `Buen día, ${state.user.name.split(" ")[0]}. 👋`, "Resumen operativo del gimnasio", '<button class="btn primary" data-page="access">⌁ Abrir recepción</button>') +
+    `<div class="stats-grid">${stat("Socios habilitados", String(enabled), `${s.members?.total ?? 0} en total`, "♙", "positive")}${stat("Cobrado este mes", money(s.payments?.collectedThisMonth), `${s.payments?.collectedCount ?? 0} operaciones`, "↗", "positive")}${stat("Pendientes", money(s.payments?.pendingConfirmation), `${s.payments?.pendingCount ?? 0} pagos`, "◷", "warning")}${stat("Ingresos hoy", String(todayCount), "Registros de hoy", "✓", "positive")}</div>` +
+    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Estado de socios</h3><span>Distribución actual</span></div>${Object.entries(s.members || {}).filter(([k]) => k !== "total").map(([k, v]) => `<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(k)}</span><b>${v}</b></div><div class="progress"><i style="width:${(v / Math.max(s.members?.total, 1)) * 100}%"></i></div></div>`).join("")}</div><div class="card"><div class="card-head"><h3>Socios con cuota vencida</h3><button class="link-btn" data-page="payments">Ver cobros →</button></div><div class="alert-list">${overdue.slice(0, 5).map((m) => `<div class="alert"><span class="alert-icon">!</span><div><strong>${esc(m.name)}</strong><span>${esc(m.feeStatusLabel || "Cuota vencida")} · vencía ${fmtDate(m.nextDueDate)}</span></div>${waButton(m)}</div>`).join("") || '<p class="subtext">Sin socios con cuota vencida 🎉</p>'}</div></div></div>`
   );
 }
 
@@ -535,11 +682,17 @@ function teacherDashboard() {
 function memberDashboard() {
   const m = state.user;
   const p = planOf(m);
-  const daysLeft = m.periodEnd ? Math.ceil((new Date(m.periodEnd) - new Date(todayISO())) / 86400000) : 0;
+  const msg = {
+    "Al día": ["✓", "Cuota al día", "Tu cuota del mes está paga y podés ingresar con normalidad."],
+    "Cuota pendiente": ["◷", "Cuota pendiente", "Tenés tiempo de pagar hasta el día 10. Mientras tanto podés seguir ingresando."],
+    "Cuota vencida": ["!", "Cuota vencida", "Pasó el día 10 sin pago: tu acceso quedó bloqueado. Pagá desde “Mis pagos” para reactivarlo."],
+    Inactivo: ["!", "Cuenta inactiva", "Tu cuenta está dada de baja. Comunicate con la administración."],
+    "Sin plan": ["!", "Sin plan asignado", "Pedí en administración que te asignen un plan para habilitar tu acceso."],
+  }[m.membershipStatus] || ["✓", "Estado de membresía", m.membershipStatus || "—"];
   return (
     heading("Mi espacio", `Hola, ${m.name.split(" ")[0]}. 👋`, "Tu resumen personal") +
-    `<div class="stats-grid">${stat("Mi plan", m.planName || "—", money(p?.price || 0) + " / mes", "◉", "positive")}${stat("Vencimiento", fmtDate(m.periodEnd), m.membershipStatus, "◷", m.membershipStatus === "Vencido" ? "negative" : "positive")}${stat("Días restantes", String(Math.max(daysLeft, 0)), "de cobertura", "↗", "positive")}${stat("Mis ingresos", String(state.attendance.length), "histórico", "✓", "positive")}</div>` +
-    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Mis próximos pasos</h3></div><div class="alert-list">${m.membershipStatus === "Vencido" ? '<div class="alert"><span class="alert-icon">!</span><div><strong>Tenés la cuota vencida</strong><span>Pagá desde "Mis pagos" para renovar tu acceso.</span></div></div>' : '<div class="alert"><span class="alert-icon">✓</span><div><strong>Todo al día</strong><span>Tu membresía está activa.</span></div></div>'}<div class="alert"><span class="alert-icon">⌁</span><div><strong>Registrá tu ingreso</strong><span>Usá "Registrar asistencia" al llegar al gym.</span></div></div></div></div><div class="card"><div class="card-head"><h3>Comunicados</h3></div><div class="alert-list">${state.announcements.slice(0, 4).map((a) => `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span></div></div>`).join("") || '<p class="subtext">Sin comunicados.</p>'}</div></div></div>`
+    `<div class="stats-grid">${stat("Mi plan", m.planName || "—", money(p?.price || 0) + " / mes", "◉", "positive")}${stat("Estado de cuota", m.feeStatusLabel || "—", m.membershipStatus || "", "◷", m.feeStatus === "VENCIDA" ? "negative" : m.feeStatus === "PENDIENTE" ? "warning" : "positive")}${stat("Próximo vencimiento", fmtDate(m.nextDueDate), "pago hasta el día 10", "↗", "positive")}${stat("Mis ingresos", String(state.attendance.length), "histórico", "✓", "positive")}</div>` +
+    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Mis próximos pasos</h3></div><div class="alert-list"><div class="alert"><span class="alert-icon">${msg[0]}</span><div><strong>${esc(msg[1])}</strong><span>${esc(msg[2])}</span></div></div><div class="alert"><span class="alert-icon">⌁</span><div><strong>Ingresá con tu DNI</strong><span>En recepción registrás tu ingreso presentando tu DNI.</span></div></div></div></div><div class="card"><div class="card-head"><h3>Comunicados</h3></div><div class="alert-list">${state.announcements.slice(0, 4).map((a) => `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span></div></div>`).join("") || '<p class="subtext">Sin comunicados.</p>'}</div></div></div>`
   );
 }
 PAGES.dashboard = dashboard;
@@ -550,16 +703,20 @@ function membersPage() {
   const members = state.members;
   return (
     heading("Socios", isTeacher ? "Socios y rutinas" : "Socios", `${members.length} socios registrados`, isTeacher ? "" : '<button class="btn primary" data-modal="member">+ Nuevo socio</button>') +
-    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="member-search" placeholder="⌕  Buscar por nombre, DNI o celular..."><select class="select" id="member-filter"><option value="">Todos los estados</option><option>Activo</option><option>Por vencer</option><option>Vencido</option><option>Inactivo</option></select></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="members-body">${memberRows(members)}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="member-search" placeholder="⌕  Buscar por nombre, DNI o celular..."><select class="select" id="member-filter"><option value="">Todos los estados</option>${MEMBER_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Próximo vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="members-body">${memberRows(members)}</tbody></table></div></div>`
   );
 }
 
 function memberRows(members) {
-  if (!members.length) return `<tr><td colspan="5"><div class="empty">Sin socios. Creá el primero con “+ Nuevo socio”.</div></td></tr>`;
+  if (!members.length) return `<tr><td colspan="5"><div class="empty">Sin socios para mostrar.</div></td></tr>`;
+  const isAdmin = state.user.role === "ADMIN";
   return members
-    .map(
-      (m) => `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(m.phone)}</span></div></div></td><td>${esc(m.planName || "—")}</td><td>${fmtDate(m.periodEnd)}</td><td>${statusBadge(m)}</td><td><div class="row-actions"><button class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button>${state.user.role === "ADMIN" ? `<button class="btn small" data-action="reset-pin" data-id="${m.id}">PIN</button>${m.status === "INACTIVE" ? `<button class="btn small" data-action="reactivate-member" data-id="${m.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${m.id}">Baja</button>`}` : ""}</div></td></tr>`,
-    )
+    .map((m) => {
+      const adminActions = isAdmin
+        ? `<button class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${m.id}">PIN</button>${m.deactivatedManually ? `<button class="btn small" data-action="reactivate-member" data-id="${m.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${m.id}">Dar de baja</button>`}`
+        : "";
+      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div></div></td><td>${esc(m.planName || "—")}</td><td>${fmtDate(m.nextDueDate)}${m.unpaidCount ? `<span class="subtext">${m.unpaidCount} cuota${m.unpaidCount > 1 ? "s" : ""} impaga${m.unpaidCount > 1 ? "s" : ""} · ${money(m.debtAmount)}</span>` : ""}</td><td>${statusBadge(m)}</td><td><div class="row-actions"><button class="btn small" data-action="view-member" data-id="${m.id}">Ficha</button>${waButton(m)}${adminActions}</div></td></tr>`;
+    })
     .join("");
 }
 PAGES.members = membersPage;
@@ -576,27 +733,26 @@ PAGES.teachers = teachersPage;
 /* ---------- Cobros y vencimientos (admin) ---------- */
 function paymentsPage() {
   const paid = state.payments.filter((p) => p.status === "PAID");
-  const pending = state.payments.filter((p) => p.status === "PENDING_CONFIRMATION");
-  const dueMembers = state.members.filter((m) => m.membershipStatus === "Vencido");
-  const dueAmount = dueMembers.reduce((a, m) => a + Number(planOf(m)?.price || 0), 0);
-  const memberStatuses = ["Activo", "Por vencer", "Vencido", "Inactivo"];
+  const pending = state.payments.filter((p) => ["PENDING_CONFIRMATION", "PENDING"].includes(p.status));
+  const overdueMembers = state.members.filter((m) => m.feeStatus === "VENCIDA");
+  const overdueAmount = overdueMembers.reduce((a, m) => a + Number(m.overdueAmount || 0), 0);
   return (
     heading("Finanzas", "Cobros y vencimientos", "Todos los socios, su próximo cobro y vencimiento", '<button class="btn primary" data-modal="payment">+ Registrar cobro</button>') +
-    `<div class="stats-grid">${stat("Cobrado", money(paid.reduce((a, p) => a + p.amount, 0)), `${paid.length} operaciones`, "↗", "positive")}${stat("Pendientes", money(pending.reduce((a, p) => a + p.amount, 0)), `${pending.length} pagos`, "◷", "warning")}${stat("Vencidos", money(dueAmount), `${dueMembers.length} socios`, "!", "negative")}</div>` +
+    `<div class="stats-grid">${stat("Cobrado", money(paid.reduce((a, p) => a + p.amount, 0)), `${paid.length} pagos confirmados`, "↗", "positive")}${stat("Pendientes", money(pending.reduce((a, p) => a + p.amount, 0)), `${pending.length} por confirmar`, "◷", "warning")}${stat("Cuotas vencidas", money(overdueAmount), `${overdueMembers.length} socios sin acceso`, "!", "negative")}</div>` +
     `<div class="card table-card">
       <div class="table-toolbar">
         <div>
           <h3 style="margin:0 0 4px">Socios y próximos vencimientos</h3>
-          <p class="subtext" style="margin:0">El importe es el próximo cobro al vencer el plan (1 cuota).</p>
+          <p class="subtext" style="margin:0">La cuota se paga del día 1 al 10 de cada mes. El importe corresponde a 1 cuota del plan; del día 11 sin pago el socio queda inactivo y al pagar se reactiva.</p>
         </div>
         <div class="filters">
           <input class="search" id="payment-search" placeholder="⌕  Buscar por nombre, DNI o celular..." />
-          <select class="select" id="payment-status"><option value="">Todos los estados</option>${memberStatuses.map((s) => `<option value="${s}">${s}</option>`).join("")}</select>
+          <select class="select" id="payment-status"><option value="">Todos los estados</option>${MEMBER_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select>
         </div>
       </div>
       <div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Próximo cobro</th><th>Vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="payments-body">${paymentMemberRows(state.members)}</tbody></table></div>
     </div>` +
-    `<div class="card table-card" style="margin-top:17px"><div class="table-toolbar"><h3 style="margin:0">Historial de cobros</h3><div class="filters"><input class="search" id="history-dni" placeholder="Filtrar por DNI"><input class="input" type="date" id="history-from"><input class="input" type="date" id="history-to"><button class="btn small" data-action="history-clear">Limpiar</button></div></div><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Socio</th><th>DNI</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody id="history-body">${paymentHistoryRows(state.payments)}</tbody></table></div></div>`
+    `<div class="card table-card" style="margin-top:17px"><div class="table-toolbar"><h3 style="margin:0">Historial de cobros</h3><div class="filters"><input class="search" id="history-dni" placeholder="Filtrar por DNI"><input class="input" type="date" id="history-from"><input class="input" type="date" id="history-to"><button class="btn small" data-action="history-clear">Limpiar</button></div></div><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Socio</th><th>DNI</th><th>Período abonado</th><th>Importe</th><th>Método</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="history-body">${paymentHistoryRows(state.payments)}</tbody></table></div></div>`
   );
 }
 
@@ -605,23 +761,23 @@ function paymentMemberRows(members) {
   return members
     .map((m) => {
       const plan = planOf(m);
-      const inactive = m.status === "INACTIVE";
-      const action = inactive
-        ? `<span class="subtext">Sin cobro</span>`
-        : plan
-          ? `<button class="btn small" data-action="new-payment" data-id="${m.id}">Cobrar</button>`
-          : `<span class="subtext">Sin plan</span>`;
-      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(m.phone)}</span></div></div></td><td>${esc(m.planName || "—")}</td><td><b>${plan ? money(plan.price) : "—"}</b><span class="subtext">al vencer</span></td><td>${fmtDate(m.periodEnd)}</td><td>${statusBadge(m)}</td><td><div class="row-actions">${action}</div></td></tr>`;
+      const nextMonth = m.nextDueMonth || m.currentMonth || "";
+      const extraFee = m.membershipStatus === "Inactivo" && m.feeStatusLabel && m.feeStatus !== "AL_DIA" ? `<span class="subtext">${esc(m.feeStatusLabel)}</span>` : "";
+      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div></div></td><td>${esc(m.planName || "—")}</td><td>${plan ? `<b>${money(plan.price)}</b><span class="subtext">${esc(monthLabel(nextMonth))}${m.unpaidCount > 1 ? ` · ${m.unpaidCount} cuotas impagas (${money(m.debtAmount)})` : ""}</span>` : '<span class="subtext">Sin plan</span>'}</td><td>${fmtDate(m.nextDueDate)}<span class="subtext">pago hasta el día 10</span></td><td>${statusBadge(m)}${extraFee}</td><td><div class="row-actions">${plan ? `<button class="btn small primary" data-action="new-payment" data-id="${m.id}">Cobrar</button>` : ""}${waButton(m)}</div></td></tr>`;
     })
     .join("");
 }
 
 function paymentHistoryRows(payments) {
-  if (!payments.length) return `<tr><td colspan="6"><div class="empty">Sin cobros registrados.</div></td></tr>`;
+  if (!payments.length) return `<tr><td colspan="8"><div class="empty">Sin cobros registrados.</div></td></tr>`;
   return payments
-    .map(
-      (p) => `<tr><td>${fmtDate(p.date)}</td><td><b>${esc(p.memberName)}</b></td><td>${esc(p.memberDni || "—")}</td><td>${money(p.amount)}</td><td>${esc(PAY_METHOD[p.method] || p.method)}</td><td>${payStatusBadge(p.status)}</td></tr>`,
-    )
+    .map((p) => {
+      const isPending = ["PENDING_CONFIRMATION", "PENDING"].includes(p.status);
+      const period = p.billingMonth
+        ? `${esc(monthLabel(p.billingMonth))}<span class="subtext">${fmtDate(p.periodStart)} al ${fmtDate(p.periodEnd)}${p.cycles > 1 ? ` · ${p.cycles} cuotas` : ""}</span>`
+        : "—";
+      return `<tr><td>${fmtDate(p.date)}</td><td><b>${esc(p.memberName)}</b></td><td>${esc(p.memberDni || "—")}</td><td>${period}</td><td>${money(p.amount)}</td><td>${esc(methodLabel(p.method))}</td><td>${payStatusBadge(p.status)}</td><td><div class="row-actions">${isPending ? `<button class="btn small primary" data-action="confirm-payment" data-id="${p.id}">Confirmar</button><button class="btn small danger" data-action="reject-payment" data-id="${p.id}">Rechazar</button>` : ""}<button class="btn small" data-action="edit-payment" data-id="${p.id}">Editar</button>${p.memberPhone ? waButton({ name: p.memberName, phone: p.memberPhone }) : ""}</div></td></tr>`;
+    })
     .join("");
 }
 PAGES.payments = paymentsPage;
@@ -648,15 +804,15 @@ PAGES.routines = routinesPage;
 function attendancePage() {
   const today = state.attendance.filter((a) => a.date === todayISO());
   return (
-    heading("Registro", "Asistencias", "Ingresos de los socios") +
+    heading("Registro", "Asistencias", "Ingresos de los socios", '<button class="btn primary" data-page="access">⌁ Ir a recepción</button>') +
     `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}</div>` +
-    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th><th>Contacto</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
   );
 }
 function attendanceRows(list) {
-  if (!list.length) return `<tr><td colspan="5"><div class="empty">Sin registros.</div></td></tr>`;
+  if (!list.length) return `<tr><td colspan="6"><div class="empty">Sin registros.</div></td></tr>`;
   return list
-    .map((a) => `<tr><td><div class="member"><div class="avatar">${initials(a.memberName)}</div><div><b>${esc(a.memberName)}</b><span class="subtext">DNI ${esc(a.memberDni || "—")}</span></div></div></td><td>${fmtDate(a.date)}</td><td>${esc(a.time)}</td><td>${a.method === "QR" ? "⌁ QR" : "✎ Manual"}</td><td>${badge("Registrada", "paid")}</td></tr>`)
+    .map((a) => `<tr><td><div class="member"><div class="avatar">${initials(a.memberName)}</div><div><b>${esc(a.memberName)}</b><span class="subtext">DNI ${esc(a.memberDni || "—")}</span></div></div></td><td>${fmtDate(a.date)}</td><td>${esc(a.time)}</td><td>${esc(attendanceMethodLabel(a.method))}</td><td>${badge("Ingreso registrado", "paid")}</td><td>${waButton({ name: a.memberName, phone: a.memberPhone })}</td></tr>`)
     .join("");
 }
 PAGES.attendance = attendancePage;
@@ -665,7 +821,7 @@ PAGES.attendance = attendancePage;
 function announcementsPage() {
   return (
     heading("Comunicación", "Comunicados", "Avisos para tus socios", state.user.role === "ADMIN" ? '<button class="btn primary" data-modal="announcement">+ Nuevo comunicado</button>' : "") +
-    `<div class="alert-list">${state.announcements.map((a) => `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span><span class="subtext">${esc(a.audience)} · ${new Date(a.createdAt).toLocaleDateString("es-AR")}</span></div>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-announcement" data-id="${a.id}">Eliminar</button>` : ""}</div>`).join("") || '<div class="empty">Sin comunicados.</div>'}</div>`
+    `<div class="alert-list">${state.announcements.map((a) => `<div class="alert"><span class="alert-icon">✦</span><div><strong>${esc(a.title)}</strong><span>${esc(a.text)}</span><span class="subtext">${esc(audienceLabel(a.audience))} · ${new Date(a.createdAt).toLocaleDateString("es-AR")}</span></div>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-announcement" data-id="${a.id}">Eliminar</button>` : ""}</div>`).join("") || '<div class="empty">Sin comunicados.</div>'}</div>`
   );
 }
 PAGES.announcements = announcementsPage;
@@ -681,8 +837,8 @@ function statsPage() {
   const hours = Object.entries(byHour).sort((a, b) => a[0].localeCompare(b[0]));
   const max = Math.max(1, ...hours.map(([, v]) => v));
   return (
-    heading("Insights", "Estadísticas", "Tomá mejores decisiones con datos") +
-    `<div class="stats-grid">${stat("Socios totales", String(s.members?.total ?? 0), "Activos + vencidos", "♙", "positive")}${stat("Por vencer", String(s.members?.["Por vencer"] ?? 0), "Próximos 5 días", "◷", "warning")}${stat("Vencidos", String(s.members?.Vencido ?? 0), "Requieren cobro", "!", "negative")}${stat("Profesores", String(s.teachers ?? 0), "Equipo", "♟", "positive")}</div>` +
+    heading("Indicadores", "Estadísticas", "Tomá mejores decisiones con datos") +
+    `<div class="stats-grid">${stat("Socios totales", String(s.members?.total ?? 0), "Todos los socios", "♙", "positive")}${stat("Al día", String(s.members?.["Al día"] ?? 0), "Cuota del mes paga", "✓", "positive")}${stat("Cuota pendiente", String(s.members?.["Cuota pendiente"] ?? 0), "En plazo hasta el día 10", "◷", "warning")}${stat("Cuota vencida", String(s.members?.["Cuota vencida"] ?? 0), "Sin acceso al gimnasio", "!", "negative")}${stat("Inactivos", String(s.members?.Inactivo ?? 0), "Baja manual", "◌", "positive")}${stat("Profesores", String(s.teachers ?? 0), "Equipo", "♟", "positive")}</div>` +
     `<div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div><div class="chart">${hours.map(([h, v]) => `<div class="bar-wrap"><span class="bar-value">${v}</span><div class="bar" style="height:${Math.round((v / max) * 150)}px"></div><small>${h}:00</small></div>`).join("") || '<div class="empty">Sin datos de asistencias.</div>'}</div></div>`
   );
 }
@@ -694,18 +850,226 @@ function accessPage() {
   return staffAccess();
 }
 
+function accessInfoHtml(member) {
+  const feeTone = member.feeStatus === "VENCIDA" ? "bad" : member.feeStatus === "PENDIENTE" ? "warn" : "ok";
+  return `<div class="access-info">
+    <div><small>DNI</small><strong>${esc(member.dni)}</strong></div>
+    <div><small>PLAN</small><strong>${esc(member.planName || "Sin plan")}</strong></div>
+    <div><small>ESTADO DE CUOTA</small><strong class="fee-text ${feeTone}">${esc(member.feeStatusLabel || "—")}</strong></div>
+    <div><small>ÚLTIMO PAGO</small><strong>${member.lastPaymentDate ? fmtDate(member.lastPaymentDate) : "Sin pagos"}</strong></div>
+    <div><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(member.nextDueDate)}</strong></div>
+    <div><small>ESTADO DEL SOCIO</small><strong>${member.status === "ACTIVE" ? "Activo" : "Inactivo"}</strong></div>
+  </div>`;
+}
+
+function accessResultHtml(data) {
+  if (!data) {
+    return `<div class="reception-idle"><div class="reception-idle-icon">⌁</div><strong>Esperando DNI…</strong><span>El resultado del acceso aparecerá acá.</span></div>`;
+  }
+  const kind = data.result === "ALLOWED" ? "allowed" : data.result === "DENIED" ? "denied" : "notfound";
+  const icon = kind === "allowed" ? "✓" : kind === "notfound" ? "?" : "✕";
+  const m = data.member || null;
+  const title = data.message || (kind === "allowed" ? "ACCESO PERMITIDO" : kind === "denied" ? "ACCESO DENEGADO" : "SOCIO NO ENCONTRADO");
+  return `<div class="access-result-card ${kind}">
+    <div class="access-verdict">
+      <div class="access-icon">${icon}</div>
+      <div class="access-verdict-text">
+        <div class="access-title">${esc(title)}</div>
+        ${data.reason ? `<div class="access-reason">${esc(data.reason)}</div>` : ""}
+        ${m ? `<div class="access-name">${esc(m.name)}</div>` : ""}
+        <div class="access-detail">${esc(data.detail || "")}</div>
+        ${data.alreadyRegistered ? '<div class="access-flag">Asistencia de hoy ya registrada</div>' : ""}
+      </div>
+    </div>
+    ${m ? accessInfoHtml(m) : ""}
+  </div>`;
+}
+
 function staffAccess() {
-  return (
-    heading("Acceso", "Control de acceso", "Registrá la entrada por DNI") +
-    `<div class="card" style="max-width:520px"><form id="access-form"><div class="field"><label>DNI del socio</label><div style="position:relative"><input class="input" style="width:100%" name="dni" id="access-dni" placeholder="Ej: 28456123" autocomplete="off" required /><div class="access-suggestions" id="access-suggestions"></div></div></div><div class="field"><label>Hora</label><input type="time" name="time" value="${nowTime()}" required /></div><button class="btn primary" style="width:100%;margin-top:10px">Registrar ingreso</button></form></div>`
-  );
+  const today = todayISO();
+  const todayCount = state.attendance.filter((a) => a.date === today).length;
+  return `
+  <div class="reception" id="reception">
+    <div class="reception-head">
+      <div>
+        <span class="eyebrow">Recepción</span>
+        <h1>Control de acceso</h1>
+        <p class="subtext">Ingresá el DNI del socio y presioná Enter. El foco queda siempre en el campo.</p>
+      </div>
+      <div class="reception-head-actions">
+        <div class="reception-counter"><b id="reception-count">${todayCount}</b><small>ingresos hoy</small></div>
+        <button type="button" class="btn" data-action="reception-fullscreen" id="reception-fullscreen">Pantalla completa</button>
+        <button type="button" class="btn" data-page="attendance">Ver asistencias</button>
+        <button type="button" class="btn" data-page="dashboard">Volver al panel</button>
+      </div>
+    </div>
+    <form id="access-form" class="reception-form" autocomplete="off" novalidate>
+      <label for="access-dni">DNI del socio</label>
+      <input id="access-dni" name="dni" class="reception-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="12" placeholder="Ej: 28456123" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-label="DNI del socio" />
+      <p class="reception-hint" id="access-hint">Teclado numérico o físico · Enter para consultar</p>
+      <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Consultar</button>
+    </form>
+    <div class="reception-result" id="access-result" aria-live="polite">${accessResultHtml(null)}</div>
+  </div>`;
+}
+
+function initReception() {
+  const root = document.getElementById("reception");
+  const input = document.getElementById("access-dni");
+  const form = document.getElementById("access-form");
+  const result = document.getElementById("access-result");
+  const hint = document.getElementById("access-hint");
+  const countEl = document.getElementById("reception-count");
+  if (!root || !input || !form || !result) return;
+
+  const baseHint = "Teclado numérico o físico · Enter para consultar";
+  let busy = false;
+  let hintTimer = null;
+
+  const focusInput = () => {
+    if (document.body.classList.contains("reception-mode") && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+  };
+  const setHint = (text, isError = false) => {
+    if (!hint) return;
+    hint.textContent = text;
+    hint.classList.toggle("error", isError);
+    clearTimeout(hintTimer);
+    if (isError) hintTimer = setTimeout(() => setHint(baseHint), 3500);
+  };
+  const canStealFocus = (el) => {
+    if (!el || el === document.body || el === document.documentElement) return true;
+    if (el.closest(".sidebar, .reception-head, .modal-backdrop, #toast-root")) return false;
+    if (el.closest("a, button, select, textarea, input:not(#access-dni)")) return false;
+    return true;
+  };
+  const onFocusIn = (e) => {
+    if (document.querySelector(".modal-backdrop")) return;
+    if (!canStealFocus(e.target)) return;
+    focusInput();
+  };
+  const onClick = (e) => {
+    if (document.querySelector(".modal-backdrop")) return;
+    if (e.target.closest(".sidebar, .reception-head, a, button")) return;
+    focusInput();
+  };
+  const onKeyDown = (e) => {
+    if (document.querySelector(".modal-backdrop")) return;
+    if (document.activeElement === input) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.length === 1 && /[0-9]/.test(e.key)) {
+      e.preventDefault();
+      input.value = (input.value + e.key).slice(0, 12);
+      focusInput();
+    } else if (e.key === "Backspace") {
+      e.preventDefault();
+      input.value = input.value.slice(0, -1);
+      focusInput();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (input.value.trim()) form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    } else if (e.key === "Tab") {
+      // El foco permanece en el campo de DNI: no se navega a otros controles por error.
+      e.preventDefault();
+      focusInput();
+    }
+  };
+  const onFullscreenChange = () => {
+    const btn = document.getElementById("reception-fullscreen");
+    if (btn) btn.textContent = document.fullscreenElement ? "Salir de pantalla completa" : "Pantalla completa";
+  };
+
+  input.addEventListener("input", () => {
+    const clean = input.value.replace(/\D/g, "").slice(0, 12);
+    if (clean !== input.value) input.value = clean;
+    if (hint?.classList.contains("error")) setHint(baseHint);
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const dni = input.value.replace(/\D/g, "");
+    if (dni.length < 4) {
+      setHint("Ingresá un DNI válido (mínimo 4 dígitos).", true);
+      input.value = dni;
+      focusInput();
+      return;
+    }
+    busy = true;
+    input.readOnly = true;
+    result.innerHTML = `<div class="reception-loading"><span class="reception-spinner"></span>Consultando DNI ${esc(dni)}…</div>`;
+    try {
+      const data = await api.post("/api/attendance/access", { dni });
+      result.innerHTML = accessResultHtml(data);
+      if (data.result === "ALLOWED" && data.attendance) {
+        const att = data.attendance;
+        if (!state.attendance.some((a) => a.id === att.id)) {
+          state.attendance.unshift(att);
+          if (countEl) countEl.textContent = String(state.attendance.filter((a) => a.date === todayISO()).length);
+        }
+      }
+      setHint(baseHint);
+    } catch (err) {
+      result.innerHTML = `<div class="access-result-card notfound">
+        <div class="access-verdict">
+          <div class="access-icon">!</div>
+          <div class="access-verdict-text">
+            <div class="access-title">NO SE PUDO CONSULTAR</div>
+            <div class="access-detail">${esc(err.message || "Intentá nuevamente.")}</div>
+          </div>
+        </div>
+      </div>`;
+    } finally {
+      busy = false;
+      input.readOnly = false;
+      input.value = "";
+      // El campo se limpia y recupera el foco para la siguiente consulta.
+      requestAnimationFrame(focusInput);
+      setTimeout(focusInput, 60);
+    }
+  });
+
+  document.addEventListener("focusin", onFocusIn);
+  document.addEventListener("click", onClick);
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  onFullscreenChange();
+  focusInput();
+  pageCleanup.push(() => {
+    clearTimeout(hintTimer);
+    document.removeEventListener("focusin", onFocusIn);
+    document.removeEventListener("click", onClick);
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  });
 }
 
 function memberAccess() {
+  const m = state.user;
   const today = state.attendance.find((a) => a.date === todayISO());
+  const denied = !m.accessAllowed;
   return (
-    heading("Acceso", "Registrar asistencia", "Marcá tu ingreso de hoy") +
-    `<div class="card" style="max-width:520px;text-align:center">${today ? `<div class="alert"><span class="alert-icon">✓</span><div><strong>Ya registraste tu ingreso hoy</strong><span>Hora: ${esc(today.time)} · ${today.method === "QR" ? "QR" : "Manual"}</span></div></div>` : `<p class="subtext" style="margin-bottom:18px">Llegaste al gym. Registrá tu ingreso para hoy.</p><button class="btn primary" style="width:100%" data-action="self-attendance">Registrar mi ingreso</button>`}</div>`
+    heading("Acceso", "Mi acceso", "Tu estado de acceso al gimnasio") +
+    `<div class="card" style="max-width:620px">
+      <div class="access-self ${denied ? "denied" : "allowed"}">
+        <div class="access-icon">${denied ? "✕" : "✓"}</div>
+        <div>
+          <div class="access-title">${denied ? "ACCESO DENEGADO" : "ACCESO HABILITADO"}</div>
+          ${denied && m.accessReason ? `<div class="access-reason">${esc(m.accessReason)}</div>` : ""}
+          <div class="access-detail">${esc(m.accessMessage || (denied ? "Regularizá tu situación en administración." : "Podés ingresar presentando tu DNI en recepción."))}</div>
+        </div>
+      </div>
+      <div class="detail-grid" style="margin-top:16px">
+        <div class="detail-item"><small>ESTADO DE CUOTA</small><strong>${esc(m.feeStatusLabel || "—")}</strong></div>
+        <div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div>
+        <div class="detail-item"><small>ÚLTIMO PAGO</small><strong>${m.lastPaymentDate ? fmtDate(m.lastPaymentDate) : "Sin pagos"}</strong></div>
+        <div class="detail-item"><small>INGRESO DE HOY</small><strong>${today ? `${esc(today.time)} hs · registrado` : "Todavía no registrado"}</strong></div>
+      </div>
+      <p class="subtext" style="margin-top:14px">El ingreso se registra en recepción cuando presentás tu DNI. Si tenés la cuota vencida, regularizala desde “Mis pagos” y el acceso se restablece automáticamente.</p>
+      ${m.feeStatus === "VENCIDA" || m.feeStatus === "PENDIENTE" ? '<button class="btn primary" data-modal="member-payment" style="margin-top:12px">Pagar cuota</button>' : ""}
+    </div>`
   );
 }
 PAGES.access = accessPage;
@@ -714,20 +1078,21 @@ PAGES.access = accessPage;
 function membershipPage() {
   const m = state.user;
   const p = planOf(m);
-  const daysLeft = m.periodEnd ? Math.ceil((new Date(m.periodEnd) - new Date(todayISO())) / 86400000) : 0;
   return (
     heading("Mi espacio", "Mi membresía", "Detalle de tu plan") +
-    `<div class="card member-hero"><div class="avatar">${initials(m.name)}</div><div><h2>${esc(m.name)}</h2><span class="subtext">DNI ${esc(m.dni)} · ${esc(m.phone)}</span></div><div style="margin-left:auto">${statusBadge(m)}</div></div>` +
-    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>PLAN ACTUAL</small><strong>${esc(m.planName || "Sin plan")}</strong></div><div class="detail-item"><small>IMPORTE</small><strong>${money(p?.price || 0)} / mes</strong></div><div class="detail-item"><small>INICIO DEL PLAN</small><strong>${fmtDate(m.periodStart)}</strong></div><div class="detail-item"><small>VENCIMIENTO</small><strong>${fmtDate(m.periodEnd)}</strong></div><div class="detail-item"><small>DÍAS RESTANTES</small><strong>${Math.max(daysLeft, 0)}</strong></div><div class="detail-item"><small>ALTA</small><strong>${fmtDate(m.joinedAt)}</strong></div></div></div>`
+    `<div class="card member-hero"><div class="avatar">${initials(m.name)}</div><div><h2>${esc(m.name)}</h2><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div><div style="margin-left:auto">${statusBadge(m)}</div></div>` +
+    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>PLAN ACTUAL</small><strong>${esc(m.planName || "Sin plan")}</strong></div><div class="detail-item"><small>IMPORTE MENSUAL</small><strong>${money(p?.price || 0)} / mes</strong></div><div class="detail-item"><small>ESTADO DE CUOTA</small><strong class="fee-text ${m.feeStatus === "VENCIDA" ? "bad" : m.feeStatus === "PENDIENTE" ? "warn" : "ok"}">${esc(m.feeStatusLabel || "—")}</strong></div><div class="detail-item"><small>ESTADO DEL SOCIO</small><strong>${m.accessAllowed ? "Activo (puede ingresar)" : m.status === "ACTIVE" ? "Activo" : "Inactivo (sin acceso)"}</strong></div><div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div><div class="detail-item"><small>ÚLTIMO PAGO</small><strong>${m.lastPaymentDate ? fmtDate(m.lastPaymentDate) : "Sin pagos"}</strong></div><div class="detail-item"><small>PERÍODO PAGO HASTA</small><strong>${m.periodEnd ? fmtDate(m.periodEnd) : "—"}</strong></div><div class="detail-item"><small>CUOTAS IMPAGAS</small><strong>${m.unpaidCount ? `${m.unpaidCount} · ${money(m.debtAmount)}` : "Ninguna"}</strong></div><div class="detail-item"><small>ALTA</small><strong>${fmtDate(m.joinedAt)}</strong></div></div></div>`
   );
 }
 PAGES.membership = membershipPage;
 
 /* ---------- Mis pagos (socio) ---------- */
 function myPaymentsPage() {
+  const m = state.user;
   return (
-    heading("Mi espacio", "Mis pagos", "Pagá tu cuota y consultá tu historial", '<button class="btn primary" data-modal="member-payment">Pagar cuota</button>') +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody>${state.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${money(p.amount)}${p.cycles > 1 ? `<span class="subtext">${p.cycles} cuotas</span>` : ""}</td><td>${esc(PAY_METHOD[p.method] || p.method)}</td><td>${payStatusBadge(p.status)}</td></tr>`).join("") || '<tr><td colspan="4"><div class="empty">Sin pagos.</div></td></tr>'}</tbody></table></div></div>`
+    heading("Mi espacio", "Mis pagos", "Pagá tu cuota y consultá tu historial", m.planId ? '<button class="btn primary" data-modal="member-payment">Pagar cuota</button>' : "") +
+    `<div class="card" style="margin-bottom:17px"><div class="detail-grid"><div class="detail-item"><small>ESTADO DE CUOTA</small><strong class="fee-text ${m.feeStatus === "VENCIDA" ? "bad" : m.feeStatus === "PENDIENTE" ? "warn" : "ok"}">${esc(m.feeStatusLabel || "—")}</strong></div><div class="detail-item"><small>IMPORTE MENSUAL</small><strong>${money(planOf(m)?.price || 0)}</strong></div><div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div><div class="detail-item"><small>PRÓXIMO PERÍODO A ABONAR</small><strong>${m.planId ? esc(monthLabel(defaultBillingMonth(m))) : "—"}</strong></div></div><p class="subtext" style="margin-top:12px">La cuota mensual se paga del día 1 al 10. Con el pago al día tu acceso permanece habilitado.</p></div>` +
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Período abonado</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody>${state.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${p.billingMonth ? `${esc(monthLabel(p.billingMonth))}<span class="subtext">${fmtDate(p.periodStart)} al ${fmtDate(p.periodEnd)}${p.cycles > 1 ? ` · ${p.cycles} cuotas` : ""}</span>` : "—"}</td><td>${money(p.amount)}</td><td>${esc(methodLabel(p.method))}</td><td>${payStatusBadge(p.status)}</td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin pagos.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES["my-payments"] = myPaymentsPage;
@@ -757,7 +1122,7 @@ PAGES["my-routine"] = myRoutinePage;
 function myAttendancePage() {
   return (
     heading("Mi espacio", "Mis asistencias", "Historial de ingresos") +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Hora</th><th>Método</th></tr></thead><tbody>${state.attendance.map((a) => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.time)}</td><td>${a.method === "QR" ? "⌁ QR" : "✎ Manual"}</td></tr>`).join("") || '<tr><td colspan="3"><div class="empty">Sin registros.</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Hora</th><th>Método</th></tr></thead><tbody>${state.attendance.map((a) => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.time)}</td><td>${esc(attendanceMethodLabel(a.method))}</td></tr>`).join("") || '<tr><td colspan="3"><div class="empty">Sin registros.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES["my-attendance"] = myAttendancePage;
@@ -766,7 +1131,7 @@ PAGES["my-attendance"] = myAttendancePage;
 function evaluationsPage() {
   return (
     heading("Seguimiento", "Evaluaciones", "Mediciones y progreso", '<button class="btn primary" data-modal="evaluation">+ Nueva evaluación</button>') +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Peso</th><th>Grasa</th><th>Notas</th><th>Acciones</th></tr></thead><tbody>${state.evaluations.map((e) => `<tr><td><b>${esc(e.memberName)}</b></td><td>${fmtDate(e.date)}</td><td>${e.weight ? e.weight + " kg" : "—"}</td><td>${e.bodyFat != null ? e.bodyFat + "%" : "—"}</td><td>${esc(e.notes || "—")}</td><td><div class="row-actions"><button class="btn small danger" data-action="delete-evaluation" data-id="${e.id}">Eliminar</button></div></td></tr>`).join("") || '<tr><td colspan="6"><div class="empty">Sin evaluaciones.</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Peso</th><th>Grasa</th><th>Notas</th><th>Acciones</th></tr></thead><tbody>${state.evaluations.map((e) => `<tr><td><b>${esc(e.memberName)}</b></td><td>${fmtDate(e.date)}</td><td>${e.weight ? e.weight + " kg" : "—"}</td><td>${e.bodyFat != null ? e.bodyFat + "%" : "—"}</td><td>${esc(e.notes || "—")}</td><td><div class="row-actions">${waButton({ name: e.memberName, phone: e.memberPhone })}<button class="btn small danger" data-action="delete-evaluation" data-id="${e.id}">Eliminar</button></div></td></tr>`).join("") || '<tr><td colspan="6"><div class="empty">Sin evaluaciones.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES.evaluations = evaluationsPage;
@@ -802,9 +1167,43 @@ function memberModal(kind = "member", id = null) {
         ${isTeacher ? field("Especialidad", "specialty", existing?.specialty || "", "Ej: Fuerza e hipertrofia") : select("Plan", "planId", currentPlan, plans, "Sin plan")}
         ${isTeacher ? "" : select("Rutina", "routineId", currentRoutine, routines, "Sin rutina")}
       </div>
+      ${existing && !isTeacher ? `<div class="member-contact-row">${waButton(existing)}<span class="subtext">Abrir chat de WhatsApp con ${esc(existing.name)}${existing.phone ? "" : " (sin teléfono registrado)"}</span></div>` : ""}
       <p class="subtext" style="margin-top:12px">Al crear, se genera un PIN inicial seguro que deberás entregarle al usuario.</p>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`,
+  );
+}
+
+// Ficha individual del socio con su estado real de cuota y acceso.
+function memberDetailModal(id) {
+  const m = state.members.find((x) => x.id === id);
+  if (!m) return toast("Socio no encontrado");
+  const plan = planOf(m);
+  const feeTone = m.feeStatus === "VENCIDA" ? "bad" : m.feeStatus === "PENDIENTE" ? "warn" : "ok";
+  return showModal(
+    `Ficha del socio`,
+    `<div class="member-hero" style="padding:0 0 16px;border-bottom:1px solid var(--line);margin-bottom:16px">
+      <div class="avatar">${initials(m.name)}</div>
+      <div><h2>${esc(m.name)}</h2><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div>
+      <div style="margin-left:auto">${statusBadge(m)}</div>
+    </div>
+    <div class="detail-grid">
+      <div class="detail-item"><small>PLAN</small><strong>${esc(m.planName || "Sin plan")}</strong></div>
+      <div class="detail-item"><small>IMPORTE MENSUAL</small><strong>${plan ? money(plan.price) : "—"}</strong></div>
+      <div class="detail-item"><small>ESTADO DE CUOTA</small><strong class="fee-text ${feeTone}">${esc(m.feeStatusLabel || "—")}</strong></div>
+      <div class="detail-item"><small>ESTADO DEL SOCIO</small><strong>${m.status === "ACTIVE" ? "Activo (puede ingresar)" : "Inactivo (sin acceso)"}</strong></div>
+      <div class="detail-item"><small>ÚLTIMO PAGO</small><strong>${m.lastPaymentDate ? fmtDate(m.lastPaymentDate) : "Sin pagos"}</strong></div>
+      <div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div>
+      <div class="detail-item"><small>PERÍODO PAGO HASTA</small><strong>${m.periodEnd ? fmtDate(m.periodEnd) : "—"}</strong></div>
+      <div class="detail-item"><small>CUOTAS IMPAGAS</small><strong>${m.unpaidCount ? `${m.unpaidCount} · ${money(m.debtAmount)}` : "Ninguna"}</strong></div>
+      <div class="detail-item"><small>ALTA</small><strong>${fmtDate(m.joinedAt)}</strong></div>
+      <div class="detail-item"><small>RUTINA</small><strong>${esc(m.routineName || "Sin rutina")}</strong></div>
+    </div>
+    ${m.deactivatedManually ? '<p class="subtext" style="margin-top:12px">Cuenta dada de baja manualmente. La administración debe rehabilitarla para que recupere el acceso.</p>' : ""}
+    <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${waButton(m)}${state.user.role === "ADMIN" && plan ? `<button type="button" class="btn small" data-action="new-payment" data-id="${m.id}">Cobrar cuota</button>` : ""}</div>
+      <div style="display:flex;gap:8px">${state.user.role === "ADMIN" ? `<button type="button" class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button>` : ""}<button type="button" class="btn small primary" data-close>Cerrar</button></div>
+    </div>`,
   );
 }
 
@@ -826,29 +1225,37 @@ function planModal(id = null) {
 
 function paymentModal(id = null, memberId = null) {
   const existing = id ? state.payments.find((p) => p.id === id) : null;
-  const members = state.members.filter((m) => m.status !== "INACTIVE");
+  const members = state.members;
   if (!members.length) {
     toast("Primero creá un socio para registrar un cobro.");
     return;
   }
-  const memberOpts = members.map((m) => m.name);
-  const current = existing ? members.find((m) => m.id === existing.userId) : members.find((m) => m.id === memberId) || null;
+  const current =
+    (existing ? members.find((m) => m.id === existing.userId) : null) ||
+    members.find((m) => m.id === memberId) ||
+    members.find((m) => m.planId) ||
+    members[0];
+  const cycles = Math.max(1, Number(existing?.cycles || 1));
+  const selectedMonth = existing?.billingMonth || defaultBillingMonth(current);
+  const monthOptions = billingMonthOptions(current, selectedMonth);
 
   return showModal(
     existing ? "Editar cobro" : "Registrar cobro",
     `<form id="payment-form" data-id="${existing?.id || ""}">
+      <p class="subtext" style="margin:0 0 12px">La cuota mensual se paga del día 1 al 10. El período abonado se acredita automáticamente.</p>
       <div class="form-grid">
-        <div class="field"><label>Socio</label><select class="select" name="userId" ${existing ? "disabled" : ""}>${members.map((m) => `<option value="${m.id}" ${current?.id === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
-        ${select("Método", "method", existing?.method || "MERCADO_PAGO", ["MERCADO_PAGO", "CASH", "OTHER_WALLET"])}
-        ${select("Estado", "status", existing?.status || "PENDING_CONFIRMATION", ["PAID", "PENDING_CONFIRMATION", "OVERDUE", "REJECTED"])}
-        <div class="field"><label>Cantidad de cuotas</label><select class="select" name="cycles">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `<option value="${n}" ${(existing?.cycles || 1) === n ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+        <div class="field"><label>Socio</label><select class="select" name="userId" ${existing ? "disabled" : ""}>${members.map((m) => `<option value="${m.id}" ${current.id === m.id ? "selected" : ""}>${esc(m.name)} · DNI ${esc(m.dni)}</option>`).join("")}</select></div>
+        <div class="field"><label>Período a abonar</label><select class="select" name="billingMonth">${monthOptions.map((o) => `<option value="${o.value}" ${o.value === selectedMonth ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div>
+        ${select("Método", "method", existing?.method || "CASH", PAY_METHOD_OPTIONS)}
+        ${select("Estado", "status", existing?.status || "PAID", PAY_STATUS_OPTIONS)}
+        <div class="field"><label>Cantidad de cuotas</label><select class="select" name="cycles">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `<option value="${n}" ${cycles === n ? "selected" : ""}>${n}</option>`).join("")}</select></div>
         ${field("Importe", "amount", existing?.amount ?? "", "Se calcula solo", "number")}
         <div class="field full"><label>Nota (opcional)</label><input class="input" name="note" value="${esc(existing?.note || "")}" placeholder="Ej: dejó el dinero en recepción" /></div>
       </div>
       <div class="detail-grid" style="margin-top:14px">
         <div class="detail-item"><small>PLAN DEL SOCIO</small><strong id="payment-plan-label">—</strong></div>
-        <div class="detail-item"><small>DÍAS POR CUOTA</small><strong id="payment-plan-days">—</strong></div>
-        <div class="detail-item"><small>DÍAS A ACREDITAR</small><strong id="payment-total-days">—</strong></div>
+        <div class="detail-item"><small>IMPORTE DE LA CUOTA</small><strong id="payment-plan-price">—</strong></div>
+        <div class="detail-item"><small>PERÍODO ABONADO</small><strong id="payment-period">—</strong></div>
         <div class="detail-item"><small>IMPORTE TOTAL</small><strong id="payment-total-amount">—</strong></div>
       </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
@@ -859,22 +1266,27 @@ function paymentModal(id = null, memberId = null) {
 function memberPaymentModal() {
   const m = state.user;
   const p = planOf(m);
+  const monthOptions = billingMonthOptions(m);
+  const selectedMonth = defaultBillingMonth(m);
   return showModal(
     "Pagar cuota",
     `<form id="member-payment-form">
+      <p class="subtext" style="margin:0 0 12px">La cuota mensual se paga del día 1 al 10. El pago se aplica al período elegido.</p>
       <div class="detail-grid" style="margin-bottom:14px">
         <div class="detail-item"><small>PLAN</small><strong>${esc(m.planName || "—")}</strong></div>
-        <div class="detail-item"><small>PRECIO POR CUOTA</small><strong>${money(p?.price || 0)}</strong></div>
+        <div class="detail-item"><small>ESTADO DE CUOTA</small><strong>${esc(m.feeStatusLabel || "—")}</strong></div>
       </div>
       <div class="form-grid">
-        ${select("Método de pago", "method", "MERCADO_PAGO", ["MERCADO_PAGO", "CASH", "OTHER_WALLET"])}
+        <div class="field"><label>Período a abonar</label><select class="select" name="billingMonth">${monthOptions.map((o) => `<option value="${o.value}" ${o.value === selectedMonth ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div>
+        ${select("Método de pago", "method", "MERCADO_PAGO", PAY_METHOD_OPTIONS)}
         <div class="field"><label>Cantidad de cuotas</label><select class="select" name="cycles">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}">${n}</option>`).join("")}</select></div>
       </div>
       <div class="detail-grid" style="margin-top:14px">
-        <div class="detail-item"><small>DÍAS A ACREDITAR</small><strong id="member-payment-days">—</strong></div>
+        <div class="detail-item"><small>IMPORTE DE LA CUOTA</small><strong id="member-payment-price">—</strong></div>
+        <div class="detail-item"><small>PERÍODO A ABONAR</small><strong id="member-payment-period">—</strong></div>
         <div class="detail-item"><small>IMPORTE TOTAL</small><strong id="member-payment-total">—</strong></div>
       </div>
-      <p class="subtext" style="margin-top:12px">Mercado Pago se acredita al instante (simulado). Efectivo u otra billetera quedan pendientes de confirmación.</p>
+      <p class="subtext" style="margin-top:12px">Mercado Pago se acredita al instante (simulado). Efectivo u otra billetera quedan pendientes de confirmación en recepción.</p>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Confirmar</button></div>
     </form>`,
   );
@@ -928,7 +1340,7 @@ function announcementModal() {
     `<form id="announcement-form">
       <div class="form-grid">
         ${field("Título", "title", "", "Horarios especiales")}
-        <div class="field"><label>Destinatarios</label><select class="select" name="audience"><option value="all">Todos los socios</option><option value="expired">Socios vencidos</option>${state.plans.map((p) => `<option value="plan:${p.name}">Socios del plan ${p.name}</option>`).join("")}</select></div>
+        <div class="field"><label>Destinatarios</label><select class="select" name="audience"><option value="all">Todos los socios</option><option value="expired">Socios con cuota vencida</option>${state.plans.map((p) => `<option value="plan:${p.name}">Socios del plan ${p.name}</option>`).join("")}</select></div>
         <div class="field full"><label>Mensaje</label><textarea class="input" name="text" placeholder="Escribí el aviso..."></textarea></div>
       </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Publicar</button></div>
@@ -963,7 +1375,7 @@ function showPinModal(name, pin) {
 }
 
 /* ====================== Acciones ============================= */
-async function handleAction(action, id) {
+async function handleAction(action, id, data = null) {
   try {
     switch (action) {
       case "logout":
@@ -983,16 +1395,27 @@ async function handleAction(action, id) {
         return;
       }
 
-      case "self-attendance":
-        await api.post("/api/attendance/self");
-        toast("Asistencia registrada");
-        await refresh();
+      case "whatsapp-missing":
+        toast(`${data || "El socio"} no tiene teléfono registrado. Cargalo desde “Editar” para poder abrir WhatsApp.`);
         return;
-
+      case "reception-fullscreen": {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+          else await document.documentElement.requestFullscreen();
+        } catch {
+          toast("El navegador no permitió activar la pantalla completa");
+        }
+        return;
+      }
+      case "view-member":
+        memberDetailModal(Number(id));
+        return;
       case "edit-member":
+        closeModal();
         memberModal("member", id);
         return;
       case "edit-teacher":
+        closeModal();
         memberModal("teacher", id);
         return;
       case "delete-member": {
@@ -1036,18 +1459,24 @@ async function handleAction(action, id) {
 
       case "confirm-payment":
         await api.post(`/api/payments/${id}/confirm`);
-        toast("Pago confirmado y días acreditados");
+        closeModal();
+        toast("Pago confirmado: período acreditado y estado actualizado");
         await refresh();
         return;
-      case "reject-payment":
+      case "reject-payment": {
+        const ok = await confirmDialog({ title: "Rechazar pago", message: "¿Rechazar este pago pendiente? Quedará en el historial y no se acreditará." });
+        if (!ok) return;
         await api.post(`/api/payments/${id}/reject`);
         toast("Pago rechazado");
         await refresh();
         return;
+      }
       case "edit-payment":
+        closeModal();
         paymentModal(id);
         return;
       case "new-payment":
+        closeModal();
         paymentModal(null, id);
         return;
 
@@ -1105,7 +1534,11 @@ function bindPage() {
       const q = memberSearch.value.toLowerCase();
       const f = document.getElementById("member-filter")?.value || "";
       const list = state.members.filter((m) => {
-        const okQ = !q || m.name.toLowerCase().includes(q) || m.dni.includes(q) || m.phone.includes(q);
+        const okQ =
+          !q ||
+          String(m.name || "").toLowerCase().includes(q) ||
+          String(m.dni || "").includes(q) ||
+          String(m.phone || "").includes(q);
         const okF = !f || m.membershipStatus === f;
         return okQ && okF;
       });
@@ -1135,6 +1568,10 @@ function bindPage() {
     document.getElementById("payment-status")?.addEventListener("change", apply);
   }
 
+  // Pantalla de recepción: foco permanente, ENTER para consultar y resultado continuo.
+  if (document.getElementById("reception")) initReception();
+
+  // Filtro de historial de cobros por texto y fechas (se mantiene entre renders).
   const histDni = document.getElementById("history-dni");
   if (histDni) {
     histDni.addEventListener("input", renderHistory);
@@ -1158,37 +1595,7 @@ function bindPage() {
     document.getElementById("attendance-date")?.addEventListener("input", apply);
   }
 
-  // Autocompletado de DNI en control de acceso
-  const accessDni = document.getElementById("access-dni");
-  if (accessDni) {
-    const box = document.getElementById("access-suggestions");
-    accessDni.addEventListener("input", () => {
-      const q = accessDni.value.replace(/\D/g, "");
-      box.innerHTML = "";
-      if (!q) return;
-      const hits = state.members.filter((m) => m.dni.startsWith(q) || m.name.toLowerCase().includes(q)).slice(0, 5);
-      hits.forEach((m) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "access-suggestion";
-        b.innerHTML = `<span>${esc(m.name)}</span><small>DNI ${esc(m.dni)}</small>`;
-        b.onclick = () => {
-          accessDni.value = m.dni;
-          box.innerHTML = "";
-        };
-        box.appendChild(b);
-      });
-    });
-  }
-
   // Formularios
-  bindForm("access-form", async (f, d) => {
-    await api.post("/api/attendance", { dni: d.dni, time: d.time });
-    toast("Asistencia registrada");
-    closeModal();
-    await refresh();
-  });
-
   bindForm("member-form", async (f, d) => {
     const kind = f.dataset.kind;
     const id = f.dataset.id;
@@ -1246,33 +1653,45 @@ function bindPage() {
 
   bindForm("payment-form", async (f, d) => {
     const id = f.dataset.id;
+    const cycles = Math.max(1, Number(d.cycles) || 1);
     if (id) {
       await api.patch(`/api/payments/${id}`, {
-        amount: Number(d.amount),
+        amount: d.amount !== "" ? Number(d.amount) : undefined,
         method: d.method,
         status: d.status,
-        cycles: Number(d.cycles),
+        cycles,
+        billingMonth: d.billingMonth || undefined,
         note: d.note,
       });
-      toast("Cobro actualizado");
+      toast("Cobro actualizado: vencimiento y estado recalculados");
     } else {
       await api.post("/api/payments", {
         userId: Number(d.userId),
         method: d.method,
         status: d.status,
-        cycles: Number(d.cycles),
-        amount: d.amount ? Number(d.amount) : undefined,
+        cycles,
+        billingMonth: d.billingMonth || undefined,
+        amount: d.amount !== "" ? Number(d.amount) : undefined,
         note: d.note,
       });
-      toast("Cobro registrado");
+      toast(
+        d.status === "PAID"
+          ? "Cobro registrado: período acreditado y estado actualizado"
+          : "Cobro registrado como pendiente de confirmación",
+      );
     }
     closeModal();
     await refresh();
   });
 
   bindForm("member-payment-form", async (f, d) => {
-    await api.post("/api/payments/mine", { method: d.method, cycles: Number(d.cycles) });
-    toast("Pago informado");
+    const cycles = Math.max(1, Number(d.cycles) || 1);
+    await api.post("/api/payments/mine", {
+      method: d.method,
+      cycles,
+      billingMonth: d.billingMonth || undefined,
+    });
+    toast(d.method === "MERCADO_PAGO" ? "Pago acreditado" : "Pago informado: queda pendiente de confirmación");
     closeModal();
     await refresh();
   });
@@ -1391,7 +1810,11 @@ document.addEventListener("click", (e) => {
   }
   const actionEl = e.target.closest("[data-action]");
   if (actionEl) {
-    handleAction(actionEl.dataset.action, Number(actionEl.dataset.id) || actionEl.dataset.id);
+    handleAction(
+      actionEl.dataset.action,
+      Number(actionEl.dataset.id) || actionEl.dataset.id,
+      actionEl.dataset.name || null,
+    );
     return;
   }
 });

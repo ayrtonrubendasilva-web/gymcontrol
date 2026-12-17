@@ -49,19 +49,21 @@ enum AttendanceMethod {
 // y es modificable (se fuerza su cambio en el primer ingreso).
 model User {
   id        Int        @id @default(autoincrement())
-  phone     String     @unique
+  phone     String?    @unique // opcional para socios; obligatorio para admin/profesor
   pinHash   String
   role      Role
   name      String
   dni       String     @unique
   status    UserStatus @default(ACTIVE)
+  // true = baja manual del administrador. La mora automática no activa este flag.
+  deactivatedManually Boolean @default(false)
 
   // Perfil de socio
   planId      Int?
   plan        Plan?    @relation(fields: [planId], references: [id], onDelete: SetNull)
   joinedAt    String? // fecha de alta (YYYY-MM-DD)
-  periodStart String? // inicio del plan actual (YYYY-MM-DD)
-  periodEnd   String? // vencimiento del plan actual (YYYY-MM-DD)
+  periodStart String? // inicio del período mensual pago (YYYY-MM-DD)
+  periodEnd   String? // próximo vencimiento / fin de cobertura (YYYY-MM-DD)
 
   // Perfil de profesor
   specialty String?
@@ -165,13 +167,18 @@ model Payment {
   date      String // fecha del cobro (YYYY-MM-DD)
   method    PaymentMethod
   status    PaymentStatus
-  note      String?
-  cycles    Int           @default(1) // cantidad de cuotas abonadas
-  credited  Boolean       @default(false) // si ya acreditó días (evita duplicar)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  note         String?
+  cycles       Int           @default(1) // cantidad de cuotas mensuales abonadas
+  // Período mensual que cubre el cobro (YYYY-MM). Se guarda para auditar y evitar duplicados.
+  billingMonth String?
+  periodStart  String? // primer día del mes abonado (YYYY-MM-DD)
+  periodEnd    String? // último día del último mes abonado (YYYY-MM-DD)
+  credited     Boolean       @default(false) // si ya impactó en la membresía
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
 
   @@index([userId])
+  @@index([userId, billingMonth])
   @@index([status])
   @@index([date])
 }

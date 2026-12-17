@@ -1,12 +1,38 @@
 // ── Helpers de fechas (solo fecha, sin problemas de zona horaria) ──
 // Todas las fechas "de negocio" se guardan como string ISO YYYY-MM-DD.
+// Las fechas y horas se calculan siempre en la zona horaria de Argentina.
 
 const pad = (n) => String(n).padStart(2, "0");
 
-// Fecha de hoy en la zona horaria local del servidor.
-export function todayISO() {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const APP_TIMEZONE = process.env.APP_TIMEZONE || "America/Argentina/Buenos_Aires";
+
+const dateParts = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: APP_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  return { year: get("year"), month: get("month"), day: get("day") };
+};
+
+// Fecha de hoy en Argentina (independiente de la zona horaria del servidor).
+export function todayISO(date = new Date()) {
+  const { year, month, day } = dateParts(date);
+  return `${year}-${month}-${day}`;
+}
+
+// Hora actual en Argentina "HH:MM" (formato 24h).
+export function nowTime(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: APP_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type) => parts.find((p) => p.type === type)?.value;
+  return `${get("hour")}:${get("minute")}`;
 }
 
 // Suma (o resta) días a una fecha ISO.
@@ -47,19 +73,6 @@ export function formatClock(value) {
     return `${digits.slice(0, 2)}:${digits.slice(2)}`;
   }
   return raw;
-}
-
-// Estado de membresía derivado (no se guarda en BD).
-// Devuelve "Activo" | "Por vencer" | "Vencido" | "Inactivo".
-export function membershipStatus(user) {
-  if (user.status === "INACTIVE") return "Inactivo";
-  const end = user.periodEnd;
-  if (!end) return "Activo";
-  const today = todayISO();
-  const daysLeft = diffDaysISO(today, end);
-  if (daysLeft < 0) return "Vencido";
-  if (daysLeft <= 5) return "Por vencer";
-  return "Activo";
 }
 
 export function diffDaysISO(fromISO, toISO) {

@@ -4,7 +4,8 @@ import { prisma } from "../lib/prisma.js";
 import { asyncHandler, validate, notFound } from "../lib/http.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { serializeAnnouncement } from "../lib/serialize.js";
-import { membershipStatus } from "../lib/dates.js";
+import { computeMemberBilling } from "../lib/billing.js";
+import { todayISO } from "../lib/dates.js";
 
 const router = Router();
 
@@ -12,7 +13,10 @@ const router = Router();
 function appliesTo(announcement, user) {
   const a = announcement.audience;
   if (a === "all") return true;
-  if (a === "expired") return membershipStatus(user) === "Vencido";
+  if (a === "expired") {
+    const billing = computeMemberBilling(user, user.payments || [], todayISO());
+    return billing.feeStatus === "VENCIDA";
+  }
   if (a.startsWith("plan:")) return user.plan?.name === a.slice(5);
   if (a.startsWith("member:")) return String(user.id) === a.slice(7);
   return false;
@@ -32,7 +36,13 @@ router.get(
     if (_req.user.role === "MEMBER") {
       const user = await prisma.user.findUnique({
         where: { id: _req.user.id },
-        include: { plan: true },
+        include: {
+          plan: true,
+          payments: {
+            where: { status: "PAID" },
+            select: { id: true, date: true, status: true, cycles: true, billingMonth: true, periodStart: true, periodEnd: true },
+          },
+        },
       });
       result = list.filter((a) => appliesTo(a, user));
     }
