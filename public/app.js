@@ -1042,18 +1042,28 @@ PAGES.announcements = announcementsPage;
 /* ---------- Estadísticas (admin/teacher) ---------- */
 function statsPage() {
   const s = state.stats || {};
-  const byHour = {};
-  state.attendance.forEach((a) => {
-    const h = String(a.time || "").slice(0, 2);
-    byHour[h] = (byHour[h] || 0) + 1;
-  });
-  const hours = Object.entries(byHour).sort((a, b) => a[0].localeCompare(b[0]));
-  const max = Math.max(1, ...hours.map(([, v]) => v));
+  const isAdmin = state.user.role === "ADMIN";
+  const memberDist = [
+    ["Al día", s.members?.["Al día"] ?? 0],
+    ["Cuota pendiente", s.members?.["Cuota pendiente"] ?? 0],
+    ["Cuota vencida", s.members?.["Cuota vencida"] ?? 0],
+    ["Inactivos", s.members?.Inactivo ?? 0],
+    ["Sin plan", s.members?.["Sin plan"] ?? 0],
+  ];
+  const rolesDist = [
+    ["Socios", s.members?.total ?? 0],
+    ["Profesores", s.teachers ?? 0],
+  ];
   return (
-    heading("Indicadores", "Estadísticas", "Tomá mejores decisiones con datos") +
-    `<div class="stats-grid">${stat("Socios totales", String(s.members?.total ?? 0), "Todos los socios", "♙", "positive")}${stat("Al día", String(s.members?.["Al día"] ?? 0), "Cuota del mes paga", "✓", "positive")}${stat("Cuota pendiente", String(s.members?.["Cuota pendiente"] ?? 0), "En plazo hasta el día 10", "◷", "warning")}${stat("Cuota vencida", String(s.members?.["Cuota vencida"] ?? 0), "Sin acceso al gimnasio", "!", "negative")}${stat("Inactivos", String(s.members?.Inactivo ?? 0), "Baja manual", "◌", "positive")}${stat("Profesores", String(s.teachers ?? 0), "Equipo", "♟", "positive")}</div>` +
-    `<div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div><div class="chart">${hours.map(([h, v]) => `<div class="bar-wrap"><span class="bar-value">${v}</span><div class="bar" style="height:${Math.round((v / max) * 150)}px"></div><small>${h}:00</small></div>`).join("") || '<div class="empty">Sin datos de asistencias.</div>'}</div></div>` +
-    (state.user.role === "ADMIN" ? `<div class="card" style="margin-top:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : "")
+    heading("Estadísticas", "Gráficos", "Distribuciones en gráficos de barras") +
+    `<div class="grid-2">
+      <div class="card"><div class="card-head"><h3>Estado de socios</h3><span>Distribución</span></div>${barChart(memberDist)}</div>
+      <div class="card"><div class="card-head"><h3>Socios vs Profesores</h3><span>Composición</span></div>${barChart(rolesDist)}</div>
+      <div class="card"><div class="card-head"><h3>Facturación por mes</h3><span>Últimos 6 meses</span></div>${barChart(monthlyRevenue())}</div>
+      <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
+      <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
+      ${isAdmin ? `<div class="card"><div class="card-head"><h3>Pagos por método</h3><span>Importe cobrado</span></div>${barChart(paymentsByMethod())}</div>` : ""}
+    </div>`
   );
 }
 PAGES.stats = statsPage;
