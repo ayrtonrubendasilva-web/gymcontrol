@@ -34,6 +34,7 @@ const api = {
   },
   get: (url) => api.request("GET", url),
   post: (url, body) => api.request("POST", url, body),
+  put: (url, body) => api.request("PUT", url, body),
   patch: (url, body) => api.request("PATCH", url, body),
   del: (url) => api.request("DELETE", url),
 };
@@ -616,8 +617,7 @@ function renderLogin(error) {
         return;
       }
       await loadAll();
-      state.page = "dashboard";
-      render();
+      enterApp("dashboard");
     } catch (err) {
       renderLogin(err.message);
     }
@@ -664,8 +664,7 @@ function renderChangePin(error) {
       await api.post("/api/auth/change-pin", { newPin: f.newPin.value });
       state.user = await api.get("/api/auth/me");
       await loadAll();
-      state.page = "dashboard";
-      render();
+      enterApp("dashboard");
     } catch (err) {
       renderChangePin(err.message);
     }
@@ -717,6 +716,15 @@ function stat(label, value, foot, icon, cls = "") {
 
 // Funciones de limpieza de la página actual (listeners globales, etc.).
 let pageCleanup = [];
+
+// Muestra el panel autenticado: arma el shell (menú + topbar + #content) y renderiza la página.
+// Se usa al iniciar sesión o al guardar el PIN inicial, cuando todavía está visible el login.
+function enterApp(page = "dashboard") {
+  state.page = page;
+  const app = document.getElementById("app");
+  if (app) app.innerHTML = shell();
+  render();
+}
 
 const render = () => {
   pageCleanup.forEach((fn) => fn());
