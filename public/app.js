@@ -992,21 +992,48 @@ function attendanceStats() {
 }
 
 function paymentsByMethod() {
-  const counts = { MERCADO_PAGO: 0, TRANSFER: 0, CASH: 0, OTHER_WALLET: 0 };
+  const sums = { MERCADO_PAGO: 0, TRANSFER: 0, CASH: 0, OTHER_WALLET: 0 };
   state.payments.forEach((p) => {
-    if (p.method in counts) counts[p.method] += 1;
+    if (p.status === "PAID" && p.method in sums) sums[p.method] += Number(p.amount || 0);
   });
-  return Object.entries(counts).map(([m, c]) => [PAY_METHOD[m] || m, c]);
+  return Object.entries(sums).map(([m, v]) => {
+    const r = Math.round(v);
+    return [PAY_METHOD[m] || m, r, r > 0 ? money(r) : "0"];
+  });
+}
+
+function attendanceByHour() {
+  const byHour = {};
+  state.attendance.forEach((a) => {
+    const h = String(a.time || "").slice(0, 2);
+    if (h) byHour[h] = (byHour[h] || 0) + 1;
+  });
+  return Object.entries(byHour)
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([h, c]) => [`${h}:00`, c]);
 }
 
 function attendancePage() {
   const today = state.attendance.filter((a) => a.date === todayISO());
   const s = attendanceStats();
+  const isAdmin = state.user.role === "ADMIN";
   return (
     heading("Registro", "Asistencias", "Ingresos de los socios", '<button class="btn primary" data-page="access">⌁ Ir a recepción</button>') +
-    `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Último ingreso", s.last ? `${fmtDate(s.last.a.date)} · ${s.last.a.time}` : "—", "Más reciente", "◷", "positive")}${stat("Hora pico", s.peakHour ? `${s.peakHour}:00` : "—", "Más concurrida", "◒", "positive")}${stat("Ocupación media", s.peakHour ? `${s.avgPeak.toFixed(1)} socios` : "—", "En hora pico", "◔", "positive")}</div>` +
-    `<div class="stats-grid">${stat("Retención mensual", `${s.retention}%`, "Vinieron al menos 1 vez", "♙", "positive")}${stat("Socios nuevos", String(s.newMembers), "Este mes", "✦", "positive")}${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}</div>` +
-    (state.user.role === "ADMIN" ? `<div class="card" style="margin-bottom:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : "") +
+    `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Último ingreso", s.last ? `${fmtDate(s.last.a.date)} · ${s.last.a.time}` : "—", "Más reciente", "◷", "positive")}${stat("Hora pico", s.peakHour ? `${s.peakHour}:00` : "—", "Más concurrida", "◒", "positive")}</div>` +
+    `<div class="card" style="margin-bottom:17px">
+      <div class="card-head"><h3>Estadísticas</h3><span>Indicadores y gráficos de asistencia</span></div>
+      <div class="stats-grid">
+        ${stat("Ocupación media", s.peakHour ? `${s.avgPeak.toFixed(1)} socios` : "—", "En hora pico", "◔", "positive")}
+        ${stat("Retención mensual", `${s.retention}%`, "Vinieron al menos 1 vez", "♙", "positive")}
+        ${stat("Socios nuevos", String(s.newMembers), "Este mes", "✦", "positive")}
+        ${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}
+      </div>
+      <div class="grid-2" style="margin-top:17px">
+        <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
+        <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
+      </div>
+      ${isAdmin ? `<div class="card" style="margin-top:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : ""}
+    </div>` +
     `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th><th>Contacto</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
   );
 }
