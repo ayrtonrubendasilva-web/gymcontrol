@@ -112,7 +112,7 @@ const PAY_METHOD = {
   OTHER_WALLET: "Otra billetera",
 };
 const PAY_METHOD_OPTIONS = [
-  { value: "MERCADO_PAGO", label: "Mercado Pago (pago automático desde socios)" },
+  { value: "MERCADO_PAGO", label: "Mercado Pago" },
   { value: "TRANSFER", label: "Transferencia" },
   { value: "CASH", label: "Efectivo" },
   { value: "OTHER_WALLET", label: "Otra billetera" },
@@ -368,22 +368,47 @@ function bindModalInteractions(modal) {
     update();
   }
 
-  // Preview en vivo del modal de pago (socio)
+  // Preview en vivo del modal de pago (socio) y selector Informar pago / Mercado Pago.
   const myPayForm = modal.querySelector("#member-payment-form");
   if (myPayForm) {
     const update = () => {
-      const cycles = Math.max(1, Number(myPayForm.cycles.value) || 1);
-      const month = myPayForm.billingMonth.value;
+      const cycles = Math.max(1, Number(myPayForm.cycles?.value) || 1);
+      const month = myPayForm.billingMonth?.value || "";
       const plan = planOf(state.user);
       const price = Number(plan?.price || 0);
       const set = (sel, v) => { const el = modal.querySelector(sel); if (el) el.textContent = v; };
       set("#member-payment-price", plan ? `${money(price)} por cuota` : "—");
-      set("#member-payment-period", `${monthLabel(month)} · ${billingPeriodRange(month, cycles)}`);
+      set("#member-payment-period", month ? `${monthLabel(month)} · ${billingPeriodRange(month, cycles)}` : "—");
       set("#member-payment-total", money(price * cycles));
     };
     myPayForm.cycles?.addEventListener("change", update);
     myPayForm.billingMonth?.addEventListener("change", update);
     update();
+
+    const modeButtons = [...myPayForm.querySelectorAll("[data-pay-mode]")];
+    const modeInput = myPayForm.querySelector('[name="payMode"]');
+    const informFields = myPayForm.querySelector("#pay-mode-inform-fields");
+    const mpFields = myPayForm.querySelector("#pay-mode-mp-fields");
+    const submitBtn = myPayForm.querySelector("#member-payment-submit");
+    const setPayMode = (mode) => {
+      const isMp = mode === "mp";
+      if (modeInput) modeInput.value = isMp ? "mp" : "inform";
+      modeButtons.forEach((b) => {
+        const active = b.dataset.payMode === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (informFields) informFields.hidden = isMp;
+      if (mpFields) mpFields.hidden = !isMp;
+      if (submitBtn) {
+        submitBtn.disabled = isMp;
+        submitBtn.textContent = isMp ? "Mercado Pago próximamente" : "Informar pago";
+      }
+    };
+    modeButtons.forEach((b) => {
+      b.onclick = () => setPayMode(b.dataset.payMode);
+    });
+    setPayMode("inform");
   }
 
   // Editor de rutinas: días dinámicos con ejercicios.
@@ -572,6 +597,7 @@ const NAV = {
 function renderLogin(error) {
   pageCleanup.forEach((fn) => fn());
   pageCleanup = [];
+  closeSidebar();
   document.body.classList.remove("reception-mode");
   const app = document.getElementById("app");
   app.innerHTML = `
@@ -627,6 +653,7 @@ function renderLogin(error) {
 function renderChangePin(error) {
   pageCleanup.forEach((fn) => fn());
   pageCleanup = [];
+  closeSidebar();
   document.body.classList.remove("reception-mode");
   const app = document.getElementById("app");
   app.innerHTML = `
@@ -676,7 +703,8 @@ function shell() {
   const role = state.user.role;
   const links = NAV[role] || [];
   return `<div class="app-shell">
-    <aside class="sidebar" id="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Menú principal">
+      <button type="button" class="sidebar-close" id="sidebar-close" aria-label="Cerrar menú">✕</button>
       <div class="brand">
         <div class="brand-mark"><img src="logo.png" alt="GC" /></div>
         <div><b>GYMCONTROL</b><small>GESTIÓN INTELIGENTE</small></div>
@@ -693,9 +721,10 @@ function shell() {
         <button class="btn small" data-action="logout" style="width:100%;margin-top:8px">Cerrar sesión</button>
       </div>
     </aside>
+    <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
     <main class="main">
       <header class="topbar">
-        <div><button class="mobile-menu" id="mobile-menu">☰</button><span class="crumb">GYMCONTROL / <strong>${esc((links.find((x) => x[0] === state.page) || [])[2] || "Panel general")}</strong></span></div>
+        <div class="topbar-left"><button type="button" class="mobile-menu" id="mobile-menu" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">☰</button><span class="crumb">GYMCONTROL / <strong>${esc((links.find((x) => x[0] === state.page) || [])[2] || "Panel general")}</strong></span></div>
         <div class="top-actions">
           <button class="icon-btn" id="refresh-btn" data-action="refresh" title="Actualizar datos" aria-label="Actualizar datos">↻</button>
           <div class="user-chip"><div class="avatar">${initials(state.user.name)}</div><div><b>${esc(state.user.name)}</b><small>${ROLE_LABEL[role]}</small></div></div>
@@ -717,10 +746,33 @@ function stat(label, value, foot, icon, cls = "") {
 // Funciones de limpieza de la página actual (listeners globales, etc.).
 let pageCleanup = [];
 
+// ── Menú lateral en móvil/tablet ─────────────────────────────
+function openSidebar() {
+  const sidebar = document.getElementById("sidebar");
+  if (!sidebar) return;
+  sidebar.classList.add("open");
+  document.getElementById("sidebar-backdrop")?.classList.add("show");
+  document.body.classList.add("sidebar-open");
+  document.getElementById("mobile-menu")?.setAttribute("aria-expanded", "true");
+}
+function closeSidebar() {
+  document.getElementById("sidebar")?.classList.remove("open");
+  document.getElementById("sidebar-backdrop")?.classList.remove("show");
+  document.body.classList.remove("sidebar-open");
+  document.getElementById("mobile-menu")?.setAttribute("aria-expanded", "false");
+}
+function toggleSidebar() {
+  const sidebar = document.getElementById("sidebar");
+  if (!sidebar) return;
+  if (sidebar.classList.contains("open")) closeSidebar();
+  else openSidebar();
+}
+
 // Muestra el panel autenticado: arma el shell (menú + topbar + #content) y renderiza la página.
 // Se usa al iniciar sesión o al guardar el PIN inicial, cuando todavía está visible el login.
 function enterApp(page = "dashboard") {
   state.page = page;
+  closeSidebar();
   const app = document.getElementById("app");
   if (app) app.innerHTML = shell();
   render();
@@ -963,10 +1015,24 @@ function plansPage() {
 PAGES.plans = plansPage;
 
 /* ---------- Rutinas (admin/teacher) ---------- */
+// Lista de ejercicios con columnas separadas: Ejercicio | Series | Reps | Descanso.
+function exerciseListHtml(exercises) {
+  if (!exercises?.length) return '<p class="subtext" style="margin:8px 0 0">Sin ejercicios este día.</p>';
+  return `<div class="exercise-table">
+    <div class="exercise-row exercise-row-head"><span>Ejercicio</span><span>Series</span><span>Reps</span><span>Descanso</span></div>
+    ${exercises
+      .map(
+        (ex) =>
+          `<div class="exercise-row"><b>${esc(ex.name)}</b><span>${esc(ex.sets)}</span><span>${esc(ex.reps)}</span><span>${esc(ex.restSeconds)} s</span></div>`,
+      )
+      .join("")}
+  </div>`;
+}
+
 function routinesPage() {
   return (
     heading("Entrenamiento", "Rutinas", "Plantillas con ejercicios por día", '<button class="btn primary" data-modal="routine">+ Nueva rutina</button>') +
-    `<div class="grid-3">${state.routines.map((r) => `<div class="card"><div class="card-head"><h3>${esc(r.name)}</h3></div><p class="subtext">${esc(r.desc || "")}</p><p class="subtext" style="margin-top:8px">Creada por <b style="color:var(--text)">${esc(routineAuthorLabel(r))}</b></p>${(r.days || []).map((d) => `<div style="margin-top:10px"><b style="font-size:12px">${esc(d.day)}</b>${d.exercises.map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px"><button class="btn small" data-action="edit-routine" data-id="${r.id}">Editar</button>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-routine" data-id="${r.id}">Eliminar</button>` : ""}</div></div>`).join("") || '<div class="empty">Sin rutinas.</div>'}</div>`
+    `<div class="grid-3">${state.routines.map((r) => `<div class="card"><div class="card-head"><h3>${esc(r.name)}</h3></div><p class="subtext">${esc(r.desc || "")}</p><p class="subtext" style="margin-top:8px">Creada por <b style="color:var(--text)">${esc(routineAuthorLabel(r))}</b></p>${(r.days || []).map((d) => `<div style="margin-top:10px"><b style="font-size:12px">${esc(d.day)}</b>${exerciseListHtml(d.exercises)}</div>`).join("")}<div class="actions" style="margin-top:12px"><button class="btn small" data-action="edit-routine" data-id="${r.id}">Editar</button>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-routine" data-id="${r.id}">Eliminar</button>` : ""}</div></div>`).join("") || '<div class="empty">Sin rutinas.</div>'}</div>`
   );
 }
 PAGES.routines = routinesPage;
@@ -1301,10 +1367,10 @@ function memberAccess() {
   const denied = !m.accessAllowed;
   return (
     heading("Acceso", "Mi acceso", "Tu estado de acceso al gimnasio") +
-    `<div class="card" style="max-width:620px">
+    `<div class="card access-member-card">
       <div class="access-self ${denied ? "denied" : "allowed"}">
         <div class="access-icon">${denied ? "✕" : "✓"}</div>
-        <div>
+        <div class="access-verdict-text">
           <div class="access-title">${denied ? "ACCESO DENEGADO" : "ACCESO HABILITADO"}</div>
           ${denied && m.accessReason ? `<div class="access-reason">${esc(m.accessReason)}</div>` : ""}
           <div class="access-detail">${esc(m.accessMessage || (denied ? "Regularizá tu situación en administración." : "Podés ingresar presentando tu DNI en recepción."))}</div>
@@ -1339,8 +1405,8 @@ PAGES.membership = membershipPage;
 function myPaymentsPage() {
   const m = state.user;
   return (
-    heading("Mi espacio", "Mis pagos", "Pagá tu cuota y consultá tu historial", m.planId ? '<button class="btn primary" data-modal="member-payment">Pagar cuota</button>' : "") +
-    `<div class="card" style="margin-bottom:17px"><div class="detail-grid"><div class="detail-item"><small>ESTADO DE CUOTA</small><strong class="fee-text ${m.feeStatus === "VENCIDA" ? "bad" : m.feeStatus === "PENDIENTE" ? "warn" : "ok"}">${esc(m.feeStatusLabel || "—")}</strong></div><div class="detail-item"><small>IMPORTE MENSUAL</small><strong>${money(planOf(m)?.price || 0)}</strong></div><div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div><div class="detail-item"><small>PRÓXIMO PERÍODO A ABONAR</small><strong>${m.planId ? esc(monthLabel(defaultBillingMonth(m))) : "—"}</strong></div></div><p class="subtext" style="margin-top:12px">La cuota mensual se paga del día 1 al 10. Con el pago al día tu acceso permanece habilitado.</p></div>` +
+    heading("Mi espacio", "Mis pagos", "Informá tu pago o pagá online y consultá tu historial", m.planId ? '<button class="btn primary" data-modal="member-payment">Pagar cuota</button>' : "") +
+    `<div class="card" style="margin-bottom:17px"><div class="detail-grid"><div class="detail-item"><small>ESTADO DE CUOTA</small><strong class="fee-text ${m.feeStatus === "VENCIDA" ? "bad" : m.feeStatus === "PENDIENTE" ? "warn" : "ok"}">${esc(m.feeStatusLabel || "—")}</strong></div><div class="detail-item"><small>IMPORTE MENSUAL</small><strong>${money(planOf(m)?.price || 0)}</strong></div><div class="detail-item"><small>PRÓXIMO VENCIMIENTO</small><strong>${fmtDate(m.nextDueDate)}</strong></div><div class="detail-item"><small>PRÓXIMO PERÍODO A ABONAR</small><strong>${m.planId ? esc(monthLabel(defaultBillingMonth(m))) : "—"}</strong></div></div><p class="subtext" style="margin-top:12px">La cuota mensual se paga del día 1 al 10. Con el pago al día tu acceso permanece habilitado.</p><p class="subtext" style="margin-top:8px"><b style="color:var(--text)">Informar pago:</b> efectivo, transferencia u otra billetera (queda pendiente de confirmación en recepción). <b style="color:var(--text)">Mercado Pago:</b> pago online, integración próximamente.</p></div>` +
     `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Período abonado</th><th>Importe</th><th>Método</th><th>Estado</th></tr></thead><tbody>${state.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${p.billingMonth ? `${esc(monthLabel(p.billingMonth))}<span class="subtext">${fmtDate(p.periodStart)} al ${fmtDate(p.periodEnd)}${p.cycles > 1 ? ` · ${p.cycles} cuotas` : ""}</span>` : "—"}</td><td>${money(p.amount)}</td><td>${esc(methodLabel(p.method))}</td><td>${payStatusBadge(p.status)}</td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin pagos.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
@@ -1356,9 +1422,7 @@ function myRoutinePage() {
   const title = routine ? routine.name : isCustom ? "Personalizada" : null;
 
   const renderDay = (day) =>
-    `<div class="routine-day-panel"><div class="card-head"><h3>${esc(day.day)}</h3><span>${day.exercises.length} ejercicios</span></div>${day.exercises
-      .map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`)
-      .join("") || '<p class="subtext">Sin ejercicios este día.</p>'}</div>`;
+    `<div class="routine-day-panel"><div class="card-head"><h3>${esc(day.day)}</h3><span>${day.exercises.length} ${day.exercises.length === 1 ? "ejercicio" : "ejercicios"}</span></div>${exerciseListHtml(day.exercises)}</div>`;
 
   return (
     heading("Mi espacio", "Mi rutina", title ? esc(title) : "Sin rutina asignada") +
@@ -1681,23 +1745,51 @@ function memberPaymentModal() {
   return showModal(
     "Pagar cuota",
     `<form id="member-payment-form">
-      <p class="subtext" style="margin:0 0 12px">La cuota mensual se paga del día 1 al 10. El pago se aplica al período elegido.</p>
+      <p class="subtext" style="margin:0 0 12px">Elegí cómo querés abonar la cuota mensual (día 1 al 10). El pago se aplica al período elegido.</p>
+      <div class="pay-mode-grid" role="tablist" aria-label="Forma de pago">
+        <button type="button" class="pay-mode-card active" data-pay-mode="inform" role="tab" aria-selected="true">
+          <b>Informar pago</b>
+          <span>Efectivo, transferencia u otra billetera.</span>
+          <small>Recepción lo confirma</small>
+        </button>
+        <button type="button" class="pay-mode-card" data-pay-mode="mp" role="tab" aria-selected="false">
+          <b>Mercado Pago</b>
+          <span>Pago online desde la app.</span>
+          <small>Integración próximamente</small>
+        </button>
+      </div>
+      <input type="hidden" name="payMode" value="inform" />
       <div class="detail-grid" style="margin-bottom:14px">
         <div class="detail-item"><small>PLAN</small><strong>${esc(m.planName || "—")}</strong></div>
         <div class="detail-item"><small>ESTADO DE CUOTA</small><strong>${esc(m.feeStatusLabel || "—")}</strong></div>
       </div>
-      <div class="form-grid">
-        <div class="field"><label>Período a abonar</label><select class="select" name="billingMonth">${monthOptions.map((o) => `<option value="${o.value}" ${o.value === selectedMonth ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div>
-        ${select("Método de pago", "method", "MERCADO_PAGO", PAY_METHOD_OPTIONS)}
-        <div class="field"><label>Cantidad de cuotas</label><select class="select" name="cycles">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}">${n}</option>`).join("")}</select></div>
+      <div id="pay-mode-inform-fields">
+        <div class="form-grid">
+          <div class="field"><label>Período a abonar</label><select class="select" name="billingMonth">${monthOptions.map((o) => `<option value="${o.value}" ${o.value === selectedMonth ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select></div>
+          <div class="field"><label>Medio de pago</label><select class="select" name="method">${[
+            { value: "CASH", label: "Efectivo" },
+            { value: "TRANSFER", label: "Transferencia" },
+            { value: "OTHER_WALLET", label: "Otra billetera" },
+          ]
+            .map((o) => `<option value="${o.value}">${esc(o.label)}</option>`)
+            .join("")}</select></div>
+          <div class="field"><label>Cantidad de cuotas</label><select class="select" name="cycles">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}">${n}</option>`).join("")}</select></div>
+          <div class="field"><label>Nota (opcional)</label><input class="input" name="note" maxlength="160" placeholder="Ej: pagué en efectivo en recepción" /></div>
+        </div>
+        <p class="subtext" style="margin-top:10px">Informar un pago en efectivo, transferencia u otra billetera no acredita la cuota al instante: queda pendiente hasta que recepción lo confirme.</p>
+      </div>
+      <div id="pay-mode-mp-fields" hidden>
+        <div class="pay-upcoming">
+          <b>Mercado Pago · próximamente</b>
+          <p class="subtext">Estamos integrando la API de Mercado Pago para que puedas pagar online y acreditar la cuota al instante. Mientras tanto, informá tu pago en efectivo, transferencia u otra billetera.</p>
+        </div>
       </div>
       <div class="detail-grid" style="margin-top:14px">
         <div class="detail-item"><small>IMPORTE DE LA CUOTA</small><strong id="member-payment-price">—</strong></div>
         <div class="detail-item"><small>PERÍODO A ABONAR</small><strong id="member-payment-period">—</strong></div>
         <div class="detail-item"><small>IMPORTE TOTAL</small><strong id="member-payment-total">—</strong></div>
       </div>
-      <p class="subtext" style="margin-top:12px">Mercado Pago se acredita al instante (simulado). Efectivo u otra billetera quedan pendientes de confirmación en recepción.</p>
-      <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Confirmar</button></div>
+      <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button type="submit" class="btn primary" id="member-payment-submit">Informar pago</button></div>
     </form>`,
   );
 }
@@ -1893,20 +1985,64 @@ function changePinModal() {
 function showPinModal(name, pin, phone = null) {
   const num = whatsappNumber(phone);
   const msg = `Hola ${name}, te creamos tu cuenta en GYMCONTROL. Tu PIN de acceso es ${pin}. Recordá cambiarlo en tu primer ingreso.`;
-  return showModal(
+  const modal = showModal(
     "PIN inicial generado",
     `<div class="confirmation-modal">
       <p style="color:var(--muted);margin:0 0 6px">El PIN inicial de <b style="color:var(--text)">${esc(name)}</b> es:</p>
-      <div style="font:700 30px 'Space Grotesk';letter-spacing:6px;color:var(--lime);margin:14px 0">${esc(pin)}</div>
+      <div class="pin-value">${esc(pin)}</div>
       <p class="subtext">Se muestra una sola vez. El usuario deberá cambiarlo en su primer ingreso.</p>
       <div class="pin-send">
+        <button type="button" class="btn" id="copy-pin-btn">Copiar PIN</button>
         ${num
           ? `<a class="btn primary" href="https://wa.me/${esc(num)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener noreferrer">Enviar PIN por WhatsApp</a>`
-          : `<span class="subtext" style="color:var(--red)">El usuario no tiene teléfono registrado: no se puede enviar por WhatsApp.</span>`}
+          : `<span class="subtext pin-no-phone">El usuario no tiene teléfono registrado: no se puede enviar por WhatsApp.</span>`}
       </div>
       <div class="modal-actions"><button class="btn primary" data-close>Entendido</button></div>
     </div>`,
   );
+  const copyBtn = modal.querySelector("#copy-pin-btn");
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      try {
+        await copyPinToClipboard(pin);
+        copyBtn.textContent = "PIN copiado ✓";
+        toast("PIN copiado al portapapeles");
+        setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.textContent = "Copiar PIN";
+        }, 1800);
+      } catch {
+        toast("No se pudo copiar el PIN. Copialo manualmente.");
+      }
+    };
+  }
+  return modal;
+}
+
+// Copia solo el PIN (sin el mensaje de WhatsApp) al portapapeles.
+async function copyPinToClipboard(text) {
+  const value = String(text ?? "");
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      /* sigue con el método alternativo */
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = value;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    ta.remove();
+  }
+  if (!ok) throw new Error("copy failed");
 }
 
 /* ====================== Acciones ============================= */
@@ -2073,11 +2209,6 @@ async function handleAction(action, id, data = null) {
 
 /* ======================= Bindings ============================ */
 function bindPage() {
-  // Menú móvil
-  document.getElementById("mobile-menu")?.addEventListener("click", () => {
-    document.getElementById("sidebar").classList.toggle("open");
-  });
-
   // Filtros y búsquedas
   const memberSearch = document.getElementById("member-search");
   if (memberSearch) {
@@ -2259,13 +2390,23 @@ function bindPage() {
   });
 
   bindForm("member-payment-form", async (f, d) => {
+    if (d.payMode === "mp") {
+      toast("Mercado Pago estará disponible cuando integremos la API");
+      const b = f.querySelector("#member-payment-submit");
+      if (b) {
+        b.disabled = true;
+        b.textContent = "Mercado Pago próximamente";
+      }
+      return;
+    }
     const cycles = Math.max(1, Number(d.cycles) || 1);
     await api.post("/api/payments/mine", {
       method: d.method,
       cycles,
       billingMonth: d.billingMonth || undefined,
+      note: d.note?.trim() || undefined,
     });
-    toast(d.method === "MERCADO_PAGO" ? "Pago acreditado" : "Pago informado: queda pendiente de confirmación");
+    toast("Pago informado: queda pendiente de confirmación en recepción");
     closeModal();
     await refresh();
   });
@@ -2408,8 +2549,17 @@ function renderHistory() {
 
 /* ==================== Delegación global ====================== */
 document.addEventListener("click", (e) => {
+  if (e.target.closest("#mobile-menu")) {
+    toggleSidebar();
+    return;
+  }
+  if (e.target.closest("#sidebar-close, #sidebar-backdrop")) {
+    closeSidebar();
+    return;
+  }
   const pageEl = e.target.closest("[data-page]");
   if (pageEl) {
+    closeSidebar();
     // La recepción (control de acceso por DNI) se abre en una pestaña aparte
     // para admin/profesor; el socio ve "Mi acceso" dentro de la app.
     if (pageEl.dataset.page === "access" && state.user?.role !== "MEMBER") {
@@ -2442,6 +2592,11 @@ document.addEventListener("click", (e) => {
     );
     return;
   }
+});
+
+// Escape cierra el menú lateral móvil si está abierto.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeSidebar();
 });
 
 /* ========================== Init ============================= */

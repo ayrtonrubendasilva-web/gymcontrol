@@ -205,7 +205,7 @@ router.post(
 
 // ── Informar pago (socio) ───────────────────────────────────
 const mineSchema = z.object({
-  method: z.enum(METHOD),
+  method: z.enum(["CASH", "TRANSFER", "OTHER_WALLET"]),
   cycles: z.number().int().min(1).max(6).optional().default(1),
   note: z.string().optional().nullable(),
   billingMonth: billingMonthSchema.optional(),
@@ -234,9 +234,10 @@ router.post(
       const overlap = await findActiveOverlap(tx, member.id, requestedMonth, d.cycles);
       if (overlap) throw overlapError(overlap);
 
-      // Mercado Pago es simulado: se acredita al instante.
-      // Efectivo / otra billetera: queda pendiente de confirmación del admin.
-      const status = d.method === "MERCADO_PAGO" ? "PAID" : "PENDING_CONFIRMATION";
+      // El socio solo informa pagos (efectivo, transferencia u otra billetera):
+      // quedan pendientes de confirmación del admin. Mercado Pago se integrará
+      // por API más adelante y no se acredita desde este endpoint.
+      const status = "PENDING_CONFIRMATION";
       const period = periodFromBillingMonth(requestedMonth, d.cycles);
       const amount = Number(member.plan.price) * d.cycles;
 
@@ -252,11 +253,10 @@ router.post(
           billingMonth: requestedMonth,
           periodStart: period.start,
           periodEnd: period.end,
-          credited: status === "PAID",
+          credited: false,
         },
       });
 
-      if (status === "PAID") await syncMemberBillingInTx(tx, member.id, today);
       return tx.payment.findUnique({ where: { id: payment.id }, include: { user: true } });
     });
 
