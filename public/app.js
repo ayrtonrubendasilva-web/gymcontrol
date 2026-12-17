@@ -199,7 +199,9 @@ function whatsappNumber(raw) {
 }
 
 // Botón de WhatsApp: abre wa.me sin mensaje automático; si no hay teléfono, avisa.
+// Los profesores no ven el celular ni el botón de WhatsApp de los socios.
 function waButton(member) {
+  if (state.user?.role === "TEACHER") return "";
   const name = esc(member?.name || "socio");
   const num = whatsappNumber(member?.phone);
   if (num) {
@@ -262,6 +264,11 @@ function feeClass(m) {
   return "muted";
 }
 const memberPhoneText = (m) => (m?.phone ? String(m.phone) : "Sin teléfono");
+const canSeeMemberPhones = () => state.user?.role !== "TEACHER";
+const memberContactText = (m) => {
+  const base = `DNI ${esc(m?.dni || "—")}`;
+  return canSeeMemberPhones() ? `${base} · ${esc(memberPhoneText(m))}` : base;
+};
 const routineAuthorLabel = (r) =>
   r?.authorRole === "TEACHER" ? `Profesor${r.authorName ? ` · ${r.authorName}` : ""}` : `Administrador${r.authorName ? ` · ${r.authorName}` : ""}`;
 
@@ -379,34 +386,45 @@ function bindModalInteractions(modal) {
   }
 
   // Editor de rutinas: días dinámicos con ejercicios.
-  const addDay = modal.querySelector("#add-day");
-  if (addDay) {
-    const bindDay = (dayEl) => {
-      dayEl.querySelector("[data-add-ex]").addEventListener("click", () => {
-        dayEl.querySelector(".day-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
-      });
-      dayEl.querySelector("[data-remove-day]").addEventListener("click", () => {
-        const blocks = modal.querySelectorAll("#routine-days [data-day]");
-        if (blocks.length > 1) dayEl.remove();
-        else dayEl.querySelector(".day-exercises").innerHTML = routineExRows([null]);
-      });
-      const bindEx = (row) => {
-        row.querySelector("[data-remove-ex]").onclick = () => {
-          const rows = dayEl.querySelectorAll(".day-exercises .exercise-form-row");
-          if (rows.length > 1) row.remove();
-          else row.querySelector('[name="exName"]').value = "";
-        };
-      };
-      dayEl.querySelectorAll(".day-exercises .exercise-form-row").forEach(bindEx);
+  if (modal.querySelector("#routine-days")) bindRoutineDays(modal);
+
+  // Asignar / personalizar la rutina de un socio.
+  const memberRoutineForm = modal.querySelector("#member-routine-form");
+  if (memberRoutineForm) {
+    const select = memberRoutineForm.querySelector("#member-routine-select");
+    const customize = memberRoutineForm.querySelector("#member-routine-customize");
+    const daysRoot = memberRoutineForm.querySelector("#routine-days");
+    const editTemplateBtn = memberRoutineForm.querySelector("#member-routine-edit-template");
+    const loadTemplate = () => {
+      const routine = state.routines.find((r) => String(r.id) === String(select.value));
+      const days = routine?.days?.length ? routine.days : [{ day: "Día 1", exercises: [] }];
+      daysRoot.innerHTML = days.map((d) => routineDayBlock(d.day, d.exercises || [])).join("");
+      bindRoutineDays(modal);
     };
-    modal.querySelectorAll("#routine-days [data-day]").forEach(bindDay);
-    addDay.addEventListener("click", () => {
-      const used = [...modal.querySelectorAll("#routine-days [data-day] [name='dayLabel']")].map((s) => s.value);
-      const holder = document.createElement("div");
-      holder.innerHTML = routineDayBlock(nextDayNumber(used), []);
-      const node = holder.firstElementChild;
-      modal.querySelector("#routine-days").appendChild(node);
-      bindDay(node);
+    memberRoutineForm.querySelector("#member-routine-load-template").onclick = () => {
+      customize.checked = false;
+      loadTemplate();
+    };
+    select?.addEventListener("change", () => {
+      customize.checked = false;
+      if (editTemplateBtn) editTemplateBtn.disabled = !select.value;
+      loadTemplate();
+    });
+    if (editTemplateBtn) {
+      editTemplateBtn.onclick = () => {
+        if (!select.value) return toast("Elegí una rutina primero");
+        closeModal();
+        routineModal(Number(select.value));
+      };
+    }
+    // Si el profesor toca los días, se marca automáticamente como personalizada.
+    memberRoutineForm.addEventListener("input", (e) => {
+      if (e.target.closest("#routine-days")) customize.checked = true;
+    });
+    memberRoutineForm.addEventListener("click", (e) => {
+      if (e.target.closest("#add-day, [data-add-ex], [data-remove-ex], [data-remove-day]")) {
+        customize.checked = true;
+      }
     });
   }
 
@@ -848,7 +866,7 @@ function membersPage() {
   const members = state.members;
   return (
     heading("Socios", isTeacher ? "Socios y rutinas" : "Socios", `${members.length} socios registrados`, isTeacher ? "" : '<button class="btn primary" data-modal="member">+ Nuevo socio</button>') +
-    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="member-search" placeholder="⌕  Buscar por nombre, DNI o celular..."><select class="select" id="member-filter"><option value="">Todos los estados</option>${MEMBER_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Próximo vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="members-body">${memberRows(members)}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-toolbar"><input class="search" id="member-search" placeholder="${isTeacher ? "⌕  Buscar por nombre o DNI..." : "⌕  Buscar por nombre, DNI o celular..."}"><select class="select" id="member-filter"><option value="">Todos los estados</option>${MEMBER_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Plan</th><th>Próximo vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="members-body">${memberRows(members)}</tbody></table></div></div>`
   );
 }
 
@@ -860,7 +878,7 @@ function memberRows(members) {
       const adminActions = isAdmin
         ? `<button class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${m.id}">PIN</button>${m.deactivatedManually ? `<button class="btn small" data-action="reactivate-member" data-id="${m.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${m.id}">Dar de baja</button>`}`
         : "";
-      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div></div></td><td>${esc(m.planName || "—")}</td><td>${fmtDate(m.nextDueDate)}${m.unpaidCount ? `<span class="subtext">${m.unpaidCount} cuota${m.unpaidCount > 1 ? "s" : ""} impaga${m.unpaidCount > 1 ? "s" : ""} · ${money(m.debtAmount)}</span>` : ""}</td><td>${statusBadge(m)}</td><td><div class="row-actions"><button class="btn small" data-action="view-member" data-id="${m.id}">Ficha</button>${waButton(m)}${adminActions}</div></td></tr>`;
+      return `<tr><td><div class="member"><div class="avatar">${initials(m.name)}</div><div><b>${esc(m.name)}</b><span class="subtext">${memberContactText(m)}</span></div></div></td><td>${esc(m.planName || "—")}</td><td>${fmtDate(m.nextDueDate)}${m.unpaidCount ? `<span class="subtext">${m.unpaidCount} cuota${m.unpaidCount > 1 ? "s" : ""} impaga${m.unpaidCount > 1 ? "s" : ""} · ${money(m.debtAmount)}</span>` : ""}</td><td>${statusBadge(m)}</td><td><div class="row-actions"><button class="btn small" data-action="view-member" data-id="${m.id}">Ficha</button><button class="btn small" data-action="member-routine" data-id="${m.id}">Editar rutina</button>${waButton(m)}${adminActions}</div></td></tr>`;
     })
     .join("");
 }
@@ -1324,7 +1342,10 @@ PAGES["my-payments"] = myPaymentsPage;
 function myRoutinePage() {
   const r = state.myRoutine;
   const routine = r?.routine;
-  const days = routine?.days || [];
+  const customDays = r?.customDays || [];
+  const days = customDays.length ? customDays : routine?.days || [];
+  const isCustom = customDays.length > 0;
+  const title = routine ? routine.name : isCustom ? "Personalizada" : null;
 
   const renderDay = (day) =>
     `<div class="routine-day-panel"><div class="card-head"><h3>${esc(day.day)}</h3><span>${day.exercises.length} ejercicios</span></div>${day.exercises
@@ -1332,8 +1353,8 @@ function myRoutinePage() {
       .join("") || '<p class="subtext">Sin ejercicios este día.</p>'}</div>`;
 
   return (
-    heading("Mi espacio", "Mi rutina", routine ? esc(routine.name) : "Sin rutina asignada") +
-    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>RUTINA</small><strong>${routine ? esc(routine.name) : "—"}</strong></div><div class="detail-item"><small>CANTIDAD DE DÍAS</small><strong>${days.length}</strong></div></div></div>` +
+    heading("Mi espacio", "Mi rutina", title ? esc(title) : "Sin rutina asignada") +
+    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>RUTINA</small><strong>${title ? esc(title) : "—"}</strong></div><div class="detail-item"><small>CANTIDAD DE DÍAS</small><strong>${days.length}</strong></div><div class="detail-item"><small>ORIGEN</small><strong>${isCustom ? "Personalizada por tu profesor" : routine ? "Plantilla general" : "—"}</strong></div></div></div>` +
     (days.length
       ? `<div style="margin-top:17px;display:grid;gap:14px">${days.map(renderDay).join("")}</div>`
       : '<div class="empty" style="margin-top:17px">Sin rutina asignada. Pedísela a tu profesor.</div>')
@@ -1352,16 +1373,140 @@ PAGES["my-attendance"] = myAttendancePage;
 
 /* ---------- Evaluaciones (admin/teacher) ---------- */
 function evaluationsPage() {
+  const sorted = [...state.evaluations].sort(
+    (a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id,
+  );
+  const countByMember = {};
+  sorted.forEach((e) => {
+    countByMember[e.userId] = (countByMember[e.userId] || 0) + 1;
+  });
   return (
     heading("Seguimiento", "Evaluaciones", "Mediciones y progreso", '<button class="btn primary" data-modal="evaluation">+ Nueva evaluación</button>') +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Peso</th><th>Grasa</th><th>Notas</th><th>Acciones</th></tr></thead><tbody>${state.evaluations.map((e) => `<tr><td><b>${esc(e.memberName)}</b></td><td>${fmtDate(e.date)}</td><td>${e.weight ? e.weight + " kg" : "—"}</td><td>${e.bodyFat != null ? e.bodyFat + "%" : "—"}</td><td>${esc(e.notes || "—")}</td><td><div class="row-actions">${waButton({ name: e.memberName, phone: e.memberPhone })}<button class="btn small danger" data-action="delete-evaluation" data-id="${e.id}">Eliminar</button></div></td></tr>`).join("") || '<tr><td colspan="6"><div class="empty">Sin evaluaciones.</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Peso</th><th>Grasa</th><th>Altura</th><th>Cintura</th><th>Notas</th><th>Acciones</th></tr></thead><tbody>${sorted
+      .map(
+        (e) => `<tr><td><b>${esc(e.memberName)}</b></td><td>${fmtDate(e.date)}</td><td>${e.weight != null ? decimalText(e.weight) + " kg" : "—"}</td><td>${e.bodyFat != null ? decimalText(e.bodyFat) + "%" : "—"}</td><td>${e.height != null ? decimalText(e.height) + " cm" : "—"}</td><td>${e.waist != null ? decimalText(e.waist) + " cm" : "—"}</td><td>${esc(e.notes || "—")}</td><td><div class="row-actions"><button class="btn small" data-action="edit-evaluation" data-id="${e.id}">Editar</button><button class="btn small" data-action="evaluation-history" data-id="${e.userId}">Historial</button><button class="btn small" data-action="evaluation-compare" data-id="${e.userId}" ${countByMember[e.userId] < 2 ? "disabled" : ""}>Comparar</button>${waButton({ name: e.memberName, phone: e.memberPhone })}<button class="btn small danger" data-action="delete-evaluation" data-id="${e.id}">Eliminar</button></div></td></tr>`,
+      )
+      .join("") || '<tr><td colspan="8"><div class="empty">Sin evaluaciones.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES.evaluations = evaluationsPage;
 
+function evaluationsForMember(memberId) {
+  return state.evaluations
+    .filter((e) => e.userId === memberId)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id);
+}
+
+function evaluationHistoryModal(memberId) {
+  const list = evaluationsForMember(memberId);
+  if (!list.length) return toast("Sin evaluaciones para este socio");
+  const name = list[0].memberName;
+  closeModal();
+  return showModal(
+    `Historial de ${name}`,
+    `<p class="subtext" style="margin:0 0 12px">Todas las mediciones cargadas para este socio.</p>
+    <div class="table-scroll"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Grasa</th><th>Altura</th><th>Cintura</th><th>Notas</th><th>Acciones</th></tr></thead><tbody>${list
+      .map(
+        (e) => `<tr><td><b>${fmtDate(e.date)}</b></td><td>${e.weight != null ? decimalText(e.weight) + " kg" : "—"}</td><td>${e.bodyFat != null ? decimalText(e.bodyFat) + "%" : "—"}</td><td>${e.height != null ? decimalText(e.height) + " cm" : "—"}</td><td>${e.waist != null ? decimalText(e.waist) + " cm" : "—"}</td><td>${esc(e.notes || "—")}</td><td><div class="row-actions"><button class="btn small" data-action="edit-evaluation" data-id="${e.id}">Editar</button>${list.length >= 2 ? `<button class="btn small" data-action="evaluation-compare" data-id="${e.userId}">Comparar</button>` : ""}<button class="btn small danger" data-action="delete-evaluation" data-id="${e.id}">Eliminar</button></div></td></tr>`,
+      )
+      .join("")}</tbody></table></div>
+    <div class="modal-actions"><button type="button" class="btn primary" data-close>Cerrar</button></div>`,
+  );
+}
+
+function evaluationCompareModal(memberId) {
+  const list = evaluationsForMember(memberId);
+  if (list.length < 2) return toast("Se necesitan al menos 2 evaluaciones para comparar");
+  const name = list[0].memberName;
+  const options = list
+    .map(
+      (e) =>
+        `<option value="${e.id}">${fmtDate(e.date)}${e.weight != null ? ` · ${decimalText(e.weight)} kg` : ""}</option>`,
+    )
+    .join("");
+  closeModal();
+  const modal = showModal(
+    `Comparar evaluaciones · ${name}`,
+    `<div class="form-grid">
+      <div class="field"><label>Medición anterior</label><select class="select" id="compare-from">${options}</select></div>
+      <div class="field"><label>Medición nueva</label><select class="select" id="compare-to">${options}</select></div>
+    </div>
+    <div id="compare-result" style="margin-top:14px"></div>
+    <div class="modal-actions"><button type="button" class="btn primary" data-close>Cerrar</button></div>`,
+  );
+  const fromSel = modal.querySelector("#compare-from");
+  const toSel = modal.querySelector("#compare-to");
+  fromSel.value = String(list[1].id);
+  toSel.value = String(list[0].id);
+
+  const rowMetric = (label, key, unit) => {
+    const a = list.find((e) => String(e.id) === fromSel.value)?.[key];
+    const b = list.find((e) => String(e.id) === toSel.value)?.[key];
+    const hasA = a !== null && a !== undefined;
+    const hasB = b !== null && b !== undefined;
+    let diff = "—";
+    let cls = "muted";
+    if (hasA && hasB) {
+      const rounded = Math.round((Number(b) - Number(a)) * 10) / 10;
+      if (rounded === 0) {
+        diff = "Sin cambios";
+      } else {
+        diff = `${rounded > 0 ? "↑ +" : "↓ "}${String(rounded).replace(".", ",")}${unit ? ` ${unit}` : ""}`;
+        cls = key === "height" ? "muted" : rounded > 0 ? "warn" : "ok";
+      }
+    }
+    return `<tr><td><b>${esc(label)}</b></td><td>${hasA ? `${esc(decimalText(a))}${unit ? ` ${esc(unit)}` : ""}` : "—"}</td><td>${hasB ? `${esc(decimalText(b))}${unit ? ` ${esc(unit)}` : ""}` : "—"}</td><td><strong class="fee-text ${cls}">${esc(diff)}</strong></td></tr>`;
+  };
+
+  const renderCompare = () => {
+    const a = list.find((e) => String(e.id) === fromSel.value);
+    const b = list.find((e) => String(e.id) === toSel.value);
+    modal.querySelector("#compare-result").innerHTML = `
+      <div class="detail-grid" style="margin-bottom:12px">
+        <div class="detail-item"><small>MEDICIÓN ANTERIOR</small><strong>${fmtDate(a?.date)}</strong></div>
+        <div class="detail-item"><small>MEDICIÓN NUEVA</small><strong>${fmtDate(b?.date)}</strong></div>
+      </div>
+      <div class="table-scroll"><table><thead><tr><th>Medición</th><th>Anterior</th><th>Nueva</th><th>Diferencia</th></tr></thead><tbody>
+        ${rowMetric("Peso", "weight", "kg")}
+        ${rowMetric("Grasa corporal", "bodyFat", "%")}
+        ${rowMetric("Altura", "height", "cm")}
+        ${rowMetric("Cintura", "waist", "cm")}
+      </tbody></table></div>
+      ${
+        a?.notes || b?.notes
+          ? `<div class="detail-grid" style="margin-top:12px"><div class="detail-item"><small>NOTAS ANTERIORES</small><strong>${esc(a?.notes || "—")}</strong></div><div class="detail-item"><small>NOTAS NUEVAS</small><strong>${esc(b?.notes || "—")}</strong></div></div>`
+          : ""
+      }`;
+  };
+  fromSel.addEventListener("change", renderCompare);
+  toSel.addEventListener("change", renderCompare);
+  renderCompare();
+}
+
 /* ======================== Formularios ======================== */
 function field(label, name, value = "", placeholder = "", type = "text") {
   return `<div class="field"><label>${esc(label)}</label><input class="input" type="${type}" name="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}" /></div>`;
+}
+// Acepta coma o punto decimal (ej: 75,5 o 75.5) para pesos/mediciones.
+function parseDecimal(value) {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim().replace(/\s+/g, "").replace(",", ".");
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error("Ingresá un número válido (podés usar coma, ej: 75,5)");
+  }
+  return n;
+}
+function decimalText(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  return String(value).replace(".", ",");
+}
+function decimalInput(value) {
+  return value === null || value === undefined ? "" : String(value).replace(".", ",");
+}
+function decimalField(label, name, value = "", placeholder = "Ej: 75,5") {
+  return `<div class="field"><label>${esc(label)}</label><input class="input" type="text" inputmode="decimal" name="${name}" value="${esc(decimalInput(value))}" placeholder="${esc(placeholder)}" /></div>`;
 }
 function select(label, name, value, options, emptyLabel = null) {
   const items = (emptyLabel !== null ? [{ value: "", label: emptyLabel }] : []).concat(
@@ -1378,7 +1523,9 @@ function memberModal(kind = "member", id = null) {
   const plans = state.plans.map((p) => p.name);
   const routines = state.routines.map((r) => r.name);
   const currentPlan = existing ? existing.planName || "" : plans[0] || "";
-  const currentRoutine = existing ? existing.routineName || "" : routines[0] || "";
+  const currentRoutine = existing
+    ? state.routines.find((r) => r.id === existing.routineId)?.name || ""
+    : routines[0] || "";
   const title = existing ? `Editar ${isTeacher ? "profesor" : "socio"}` : `Nuevo ${isTeacher ? "profesor" : "socio"}`;
   return showModal(
     title,
@@ -1407,7 +1554,7 @@ function memberDetailModal(id) {
     `Ficha del socio`,
     `<div class="member-hero" style="padding:0 0 16px;border-bottom:1px solid var(--line);margin-bottom:16px">
       <div class="avatar">${initials(m.name)}</div>
-      <div><h2>${esc(m.name)}</h2><span class="subtext">DNI ${esc(m.dni)} · ${esc(memberPhoneText(m))}</span></div>
+      <div><h2>${esc(m.name)}</h2><span class="subtext">${memberContactText(m)}</span></div>
       <div style="margin-left:auto">${statusBadge(m)}</div>
     </div>
     <div class="detail-grid">
@@ -1425,7 +1572,7 @@ function memberDetailModal(id) {
     ${m.deactivatedManually ? '<p class="subtext" style="margin-top:12px">Cuenta dada de baja manualmente. La administración debe rehabilitarla para que recupere el acceso.</p>' : ""}
     <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="display:flex;gap:8px;flex-wrap:wrap">${waButton(m)}${state.user.role === "ADMIN" && plan ? `<button type="button" class="btn small" data-action="new-payment" data-id="${m.id}">Cobrar cuota</button>` : ""}</div>
-      <div style="display:flex;gap:8px">${state.user.role === "ADMIN" ? `<button type="button" class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button>` : ""}<button type="button" class="btn small primary" data-close>Cerrar</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn small" data-action="member-routine" data-id="${m.id}">Editar rutina</button>${state.user.role === "ADMIN" ? `<button type="button" class="btn small" data-action="edit-member" data-id="${m.id}">Editar</button>` : ""}<button type="button" class="btn small primary" data-close>Cerrar</button></div>
     </div>`,
   );
 }
@@ -1601,6 +1748,85 @@ function routineExRows(exs) {
   return rows.map((ex) => `<div class="exercise-form-row"><input name="exName" value="${esc(ex?.name || "")}" placeholder="Press banca"><input name="exSets" value="${esc(ex?.sets || "3")}"><input name="exReps" value="${esc(ex?.reps || "10")}"><input name="exRest" type="number" value="${ex?.restSeconds ?? 60}"><button type="button" class="link-btn" data-remove-ex>✕</button></div>`).join("");
 }
 
+// Bindea el editor de días (sirve para rutinas del catálogo y para la rutina de un socio).
+// Usa onclick para poder re-bindear sin duplicar listeners luego de cargar una plantilla.
+function bindRoutineDays(modal) {
+  const root = modal.querySelector("#routine-days");
+  if (!root) return;
+  const bindDay = (dayEl) => {
+    const addEx = dayEl.querySelector("[data-add-ex]");
+    if (addEx) addEx.onclick = () => {
+      dayEl.querySelector(".day-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
+      bindDay(dayEl);
+    };
+    const removeDay = dayEl.querySelector("[data-remove-day]");
+    if (removeDay) removeDay.onclick = () => {
+      const blocks = modal.querySelectorAll("#routine-days [data-day]");
+      if (blocks.length > 1) dayEl.remove();
+      else dayEl.querySelector(".day-exercises").innerHTML = routineExRows([null]);
+    };
+    dayEl.querySelectorAll(".day-exercises .exercise-form-row").forEach((row) => {
+      const rm = row.querySelector("[data-remove-ex]");
+      if (rm) rm.onclick = () => {
+        const rows = dayEl.querySelectorAll(".day-exercises .exercise-form-row");
+        if (rows.length > 1) row.remove();
+        else row.querySelector('[name="exName"]').value = "";
+      };
+    });
+  };
+  root.querySelectorAll("[data-day]").forEach(bindDay);
+  const addDay = modal.querySelector("#add-day");
+  if (addDay) addDay.onclick = () => {
+    const used = [...root.querySelectorAll("[data-day] [name='dayLabel']")].map((s) => s.value);
+    const holder = document.createElement("div");
+    holder.innerHTML = routineDayBlock(nextDayNumber(used), []);
+    const node = holder.firstElementChild;
+    root.appendChild(node);
+    bindDay(node);
+  };
+}
+
+// Modal para asignar una rutina del catálogo y/o personalizar los días de un socio.
+async function memberRoutineModal(memberId) {
+  const member = state.members.find((m) => m.id === memberId);
+  if (!member) return toast("Socio no encontrado");
+  let data;
+  try {
+    data = await api.get(`/api/users/${memberId}/routine`);
+  } catch (err) {
+    return toast(err.message || "No se pudo cargar la rutina del socio");
+  }
+  closeModal();
+  const assignedId = data.routineId || data.routine?.id || null;
+  const customDays = data.customDays || [];
+  const templateDays = data.routine?.days || [];
+  const days = customDays.length ? customDays : templateDays.length ? templateDays : [{ day: "Día 1", exercises: [] }];
+  const routineOptions = state.routines
+    .map((r) => `<option value="${r.id}" ${r.id === assignedId ? "selected" : ""}>${esc(r.name)}</option>`)
+    .join("");
+  return showModal(
+    `Rutina de ${member.name}`,
+    `<form id="member-routine-form" data-id="${member.id}">
+      <p class="subtext" style="margin:0 0 12px">Asigná una rutina del catálogo y/o personalizá los días solo para ${esc(member.name)}. Al editar se muestra lo que ya tiene cargado.</p>
+      <div class="form-grid">
+        <div class="field"><label>Rutina asignada</label><select class="select" name="routineId" id="member-routine-select"><option value="">Sin rutina</option>${routineOptions}</select></div>
+        <div class="field"><label>Plantilla</label><button type="button" class="btn" id="member-routine-load-template" style="width:100%">Cargar días de la rutina</button></div>
+      </div>
+      <div class="field full" style="margin-top:14px">
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><input type="checkbox" name="customize" id="member-routine-customize" ${customDays.length ? "checked" : ""} /> Personalizar días solo para este socio</label>
+        <div id="routine-days">${days.map((d) => routineDayBlock(d.day, d.exercises || [])).join("")}</div>
+        <button type="button" class="btn small" id="add-day" style="margin-top:12px">+ Agregar día</button>
+      </div>
+      <p class="subtext" style="margin-top:10px">Si desmarcás “Personalizar”, el socio sigue los días de la plantilla seleccionada. Si la marcás, se guardan estos días solo para este socio.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="button" class="btn" id="member-routine-edit-template" ${assignedId ? "" : "disabled"}>Editar plantilla</button>
+        <button class="btn primary" type="submit">Guardar rutina</button>
+      </div>
+    </form>`,
+  );
+}
+
 function evaluationModal(id = null) {
   const existing = id ? state.evaluations.find((e) => e.id === id) : null;
   const members = state.members;
@@ -1610,12 +1836,13 @@ function evaluationModal(id = null) {
       <div class="form-grid">
         <div class="field"><label>Socio</label><select class="select" name="userId">${members.map((m) => `<option value="${m.id}" ${existing?.userId === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
         ${field("Fecha", "date", existing?.date ? toISO(existing.date) : todayISO(), "", "date")}
-        ${field("Peso (kg)", "weight", existing?.weight ?? "", "", "number")}
-        ${field("Grasa corporal (%)", "bodyFat", existing?.bodyFat ?? "", "", "number")}
-        ${field("Altura (cm)", "height", existing?.height ?? "", "", "number")}
-        ${field("Cintura (cm)", "waist", existing?.waist ?? "", "", "number")}
+        ${decimalField("Peso (kg)", "weight", existing?.weight ?? "", "Ej: 75,5")}
+        ${decimalField("Grasa corporal (%)", "bodyFat", existing?.bodyFat ?? "", "Ej: 18,2")}
+        ${decimalField("Altura (cm)", "height", existing?.height ?? "", "Ej: 178")}
+        ${decimalField("Cintura (cm)", "waist", existing?.waist ?? "", "Ej: 82,5")}
         <div class="field full"><label>Notas</label><textarea class="input" name="notes">${esc(existing?.notes || "")}</textarea></div>
       </div>
+      <p class="subtext" style="margin:10px 0 0">Podés escribir los valores con coma o punto (ej: 75,5).</p>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`,
   );
@@ -1729,6 +1956,9 @@ async function handleAction(action, id, data = null) {
       case "view-member":
         memberDetailModal(Number(id));
         return;
+      case "member-routine":
+        await memberRoutineModal(Number(id));
+        return;
       case "edit-member":
         closeModal();
         memberModal("member", id);
@@ -1794,10 +2024,21 @@ async function handleAction(action, id, data = null) {
         return;
       }
 
+      case "edit-evaluation":
+        closeModal();
+        evaluationModal(Number(id));
+        return;
+      case "evaluation-history":
+        evaluationHistoryModal(Number(id));
+        return;
+      case "evaluation-compare":
+        evaluationCompareModal(Number(id));
+        return;
       case "delete-evaluation": {
         const ok = await confirmDialog({ title: "Eliminar evaluación", message: "¿Eliminar esta evaluación?" });
         if (!ok) return;
         await api.del(`/api/evaluations/${id}`);
+        closeModal();
         toast("Evaluación eliminada");
         await refresh();
         return;
@@ -1840,7 +2081,7 @@ function bindPage() {
           !q ||
           String(m.name || "").toLowerCase().includes(q) ||
           String(m.dni || "").includes(q) ||
-          String(m.phone || "").includes(q);
+          (canSeeMemberPhones() && String(m.phone || "").includes(q));
         const okF = !f || m.membershipStatus === f;
         return okQ && okF;
       });
@@ -2023,27 +2264,7 @@ function bindPage() {
 
   bindForm("routine-form", async (f, d) => {
     const id = f.dataset.id;
-    const days = [...f.querySelectorAll("#routine-days [data-day]")]
-      .map((dayEl) => {
-        const dayName = dayEl.querySelector('[name="dayLabel"]').value;
-        const exercises = [...dayEl.querySelectorAll(".exercise-form-row")]
-          .map((r) => ({
-            name: r.querySelector('[name="exName"]').value.trim(),
-            sets: r.querySelector('[name="exSets"]').value.trim() || "3",
-            reps: r.querySelector('[name="exReps"]').value.trim() || "10",
-            restSeconds: Number(r.querySelector('[name="exRest"]').value) || 60,
-          }))
-          .filter((e) => e.name);
-        return { day: dayName, exercises };
-      })
-      .filter((d) => d.exercises.length);
-
-    // Evita días repetidos (el backend no permite dos días con la misma etiqueta).
-    const dayNames = days.map((x) => x.day);
-    if (new Set(dayNames).size !== dayNames.length) {
-      throw new Error("Hay días repetidos. Elegí un número distinto para cada día.");
-    }
-
+    const days = collectRoutineDays(f);
     const payload = { name: d.name.trim(), desc: d.desc, days };
     if (id) {
       const updated = await api.patch(`/api/routines/${id}`, payload);
@@ -2061,15 +2282,29 @@ function bindPage() {
     refresh().catch(() => {});
   });
 
+  bindForm("member-routine-form", async (f, d) => {
+    const memberId = Number(f.dataset.id);
+    const routineId = d.routineId ? Number(d.routineId) : null;
+    const customize = Boolean(f.querySelector("#member-routine-customize")?.checked);
+    const days = customize ? collectRoutineDays(f) : [];
+    const updated = await api.put(`/api/users/${memberId}/routine`, { routineId, days });
+    // Actualización optimista: el socio refleja la rutina al instante.
+    state.members = state.members.map((m) => (m.id === updated.id ? { ...m, ...updated } : m));
+    toast("Rutina del socio guardada");
+    closeModal();
+    render();
+    refresh().catch(() => {});
+  });
+
   bindForm("evaluation-form", async (f, d) => {
     const id = f.dataset.id;
     const payload = {
       userId: Number(d.userId),
       date: toISO(d.date),
-      weight: d.weight ? Number(d.weight) : null,
-      bodyFat: d.bodyFat ? Number(d.bodyFat) : null,
-      height: d.height ? Number(d.height) : null,
-      waist: d.waist ? Number(d.waist) : null,
+      weight: parseDecimal(d.weight),
+      bodyFat: parseDecimal(d.bodyFat),
+      height: parseDecimal(d.height),
+      waist: parseDecimal(d.waist),
       notes: d.notes,
     };
     if (id) await api.patch(`/api/evaluations/${id}`, payload);
@@ -2101,6 +2336,29 @@ const formHandlers = {};
 
 function bindForm(id, handler) {
   formHandlers[id] = handler;
+}
+
+// Lee los días del editor de rutinas y valida que no haya etiquetas repetidas.
+function collectRoutineDays(form) {
+  const days = [...form.querySelectorAll("#routine-days [data-day]")]
+    .map((dayEl) => {
+      const dayName = dayEl.querySelector('[name="dayLabel"]').value;
+      const exercises = [...dayEl.querySelectorAll(".exercise-form-row")]
+        .map((r) => ({
+          name: r.querySelector('[name="exName"]').value.trim(),
+          sets: r.querySelector('[name="exSets"]').value.trim() || "3",
+          reps: r.querySelector('[name="exReps"]').value.trim() || "10",
+          restSeconds: Number(r.querySelector('[name="exRest"]').value) || 60,
+        }))
+        .filter((e) => e.name);
+      return { day: dayName, exercises };
+    })
+    .filter((d) => d.exercises.length);
+  const dayNames = days.map((x) => x.day);
+  if (new Set(dayNames).size !== dayNames.length) {
+    throw new Error("Hay días repetidos. Elegí un número distinto para cada día.");
+  }
+  return days;
 }
 
 document.addEventListener("submit", async (e) => {

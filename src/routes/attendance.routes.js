@@ -41,7 +41,8 @@ router.get(
       orderBy: [{ date: "desc" }, { time: "desc" }],
       take: 500,
     });
-    return res.json({ ok: true, data: list.map(serializeAttendance) });
+    const hidePhone = req.user.role === "TEACHER";
+    return res.json({ ok: true, data: list.map((a) => serializeAttendance(a, { hidePhone })) });
   }),
 );
 
@@ -93,7 +94,7 @@ async function ensureAttendance(memberId, today, time) {
   }
 }
 
-function publicAccessData(member, step) {
+function publicAccessData(member, step, { hidePhone = false } = {}) {
   return {
     result: step.result,
     message: step.message,
@@ -107,7 +108,7 @@ function publicAccessData(member, step) {
           id: member.id,
           name: member.name,
           dni: member.dni,
-          phone: member.phone,
+          phone: hidePhone ? null : member.phone,
           planName: member.planName,
           status: member.status, // ACTIVO / INACTIVO
           membershipStatus: member.membershipStatus,
@@ -124,7 +125,7 @@ function publicAccessData(member, step) {
           accessReason: member.accessReason,
         }
       : null,
-    attendance: step.attendance ? serializeAttendance(step.attendance) : null,
+    attendance: step.attendance ? serializeAttendance(step.attendance, { hidePhone }) : null,
     alreadyRegistered: Boolean(step.alreadyRegistered),
   };
 }
@@ -167,14 +168,18 @@ router.post(
     if (!member.accessAllowed) {
       return res.json({
         ok: true,
-        data: publicAccessData(member, {
-          result: "DENIED",
-          message: "ACCESO DENEGADO",
-          reason: member.accessReason || "SOCIO INACTIVO",
-          detail: member.accessMessage,
-          date: today,
-          time,
-        }),
+        data: publicAccessData(
+          member,
+          {
+            result: "DENIED",
+            message: "ACCESO DENEGADO",
+            reason: member.accessReason || "SOCIO INACTIVO",
+            detail: member.accessMessage,
+            date: today,
+            time,
+          },
+          { hidePhone: req.user.role === "TEACHER" },
+        ),
       });
     }
 
@@ -185,16 +190,20 @@ router.post(
 
     return res.json({
       ok: true,
-      data: publicAccessData(member, {
-        result: "ALLOWED",
-        message: "ACCESO PERMITIDO",
-        reason: null,
-        detail,
-        date: today,
-        time: attendance.time,
-        attendance,
-        alreadyRegistered,
-      }),
+      data: publicAccessData(
+        member,
+        {
+          result: "ALLOWED",
+          message: "ACCESO PERMITIDO",
+          reason: null,
+          detail,
+          date: today,
+          time: attendance.time,
+          attendance,
+          alreadyRegistered,
+        },
+        { hidePhone: req.user.role === "TEACHER" },
+      ),
     });
   }),
 );
@@ -242,7 +251,10 @@ router.post(
       requestedTime || undefined,
     );
     if (alreadyRegistered) throw conflict("La asistencia de este socio ya está registrada hoy");
-    return res.status(201).json({ ok: true, data: serializeAttendance(attendance) });
+    return res.status(201).json({
+      ok: true,
+      data: serializeAttendance(attendance, { hidePhone: req.user.role === "TEACHER" }),
+    });
   }),
 );
 

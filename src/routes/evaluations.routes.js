@@ -25,7 +25,8 @@ router.get(
       include: { user: true },
       orderBy: { date: "desc" },
     });
-    return res.json({ ok: true, data: list.map(serializeEvaluation) });
+    const hidePhone = req.user.role === "TEACHER";
+    return res.json({ ok: true, data: list.map((e) => serializeEvaluation(e, { hidePhone })) });
   }),
 );
 
@@ -62,7 +63,9 @@ router.post(
       },
       include: { user: true },
     });
-    return res.status(201).json({ ok: true, data: serializeEvaluation(evaluation) });
+    return res
+      .status(201)
+      .json({ ok: true, data: serializeEvaluation(evaluation, { hidePhone: req.user.role === "TEACHER" }) });
   }),
 );
 
@@ -90,7 +93,10 @@ router.patch(
       data,
       include: { user: true },
     });
-    return res.json({ ok: true, data: serializeEvaluation(evaluation) });
+    return res.json({
+      ok: true,
+      data: serializeEvaluation(evaluation, { hidePhone: req.user.role === "TEACHER" }),
+    });
   }),
 );
 

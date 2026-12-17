@@ -13,6 +13,7 @@ const pad = (n) => String(n).padStart(2, "0");
 export const USER_BILLING_INCLUDE = {
   plan: true,
   routine: true,
+  customRoutineDays: { select: { id: true }, take: 1 },
   payments: {
     where: { status: "PAID" },
     select: {

@@ -19,7 +19,8 @@ export function serializeUser(user, today = todayISO()) {
     planName: user.plan?.name || null,
     joinedAt: user.joinedAt,
     routineId: user.routineId,
-    routineName: user.routine?.name || null,
+    routineName: user.routine?.name || (user.customRoutineDays?.length ? "Personalizada" : null),
+    customRoutine: Boolean(user.customRoutineDays?.length),
     mustChangePin: user.mustChangePin,
     createdAt: user.createdAt,
   };
@@ -110,7 +111,7 @@ export function serializeRoutine(r, { withDays = true } = {}) {
   return out;
 }
 
-export function serializeAttendance(a) {
+export function serializeAttendance(a, { hidePhone = false } = {}) {
   if (!a) return null;
   return {
     id: a.id,
@@ -118,14 +119,14 @@ export function serializeAttendance(a) {
     memberId: a.userId,
     memberName: a.user?.name || "Socio eliminado",
     memberDni: a.user?.dni || null,
-    memberPhone: a.user?.phone || null,
+    memberPhone: hidePhone ? null : a.user?.phone || null,
     date: a.date,
     time: a.time,
     method: a.method,
   };
 }
 
-export function serializeEvaluation(e) {
+export function serializeEvaluation(e, { hidePhone = false } = {}) {
   if (!e) return null;
   return {
     id: e.id,
@@ -133,7 +134,7 @@ export function serializeEvaluation(e) {
     memberId: e.userId,
     memberName: e.user?.name || "Socio eliminado",
     memberDni: e.user?.dni || null,
-    memberPhone: e.user?.phone || null,
+    memberPhone: hidePhone ? null : e.user?.phone || null,
     date: e.date,
     weight: e.weight,
     height: e.height,

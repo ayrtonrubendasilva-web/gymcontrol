@@ -24,6 +24,14 @@ const MEMBER_DERIVED_STATUSES = [
   "Sin plan",
 ];
 
+// Los profesores no pueden ver el celular de los socios (ni abrir su WhatsApp).
+function redactPhoneForTeacher(actorRole, payload) {
+  if (actorRole === "TEACHER" && payload && payload.role === "MEMBER") {
+    return { ...payload, phone: null };
+  }
+  return payload;
+}
+
 // ── Listar usuarios ─────────────────────────────────────────
 // Admin ve todos los roles; Profesor solo socios.
 router.get(
@@ -62,7 +70,10 @@ router.get(
       users = users.filter((u) => serializeUser(u, today).membershipStatus === status);
     }
 
-    return res.json({ ok: true, data: users.map((u) => serializeUser(u, today)) });
+    return res.json({
+      ok: true,
+      data: users.map((u) => redactPhoneForTeacher(req.user.role, serializeUser(u, today))),
+    });
   }),
 );
 
@@ -175,7 +186,7 @@ router.get(
     const today = todayISO();
     const user = await prisma.user.findUnique({ where: { id }, include: USER_BILLING_INCLUDE });
     if (!user) return res.status(404).json({ ok: false, error: "Usuario no encontrado" });
-    return res.json({ ok: true, data: serializeUser(user, today) });
+    return res.json({ ok: true, data: redactPhoneForTeacher(req.user.role, serializeUser(user, today)) });
   }),
 );
 
@@ -442,7 +453,7 @@ router.put(
       where: { id },
       include: USER_BILLING_INCLUDE,
     });
-    return res.json({ ok: true, data: serializeUser(updated) });
+    return res.json({ ok: true, data: redactPhoneForTeacher(req.user.role, serializeUser(updated)) });
   }),
 );
 
