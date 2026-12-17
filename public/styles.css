@@ -1421,3 +1421,70 @@ body.reception-mode .content {
     padding: 16px;
   }
 }
+
+/* ── Dashboard: facturación, alertas y actividad reciente ─── */
+.icon-btn.spinning {
+  animation: spin 0.7s linear infinite;
+}
+.recent-list {
+  display: flex;
+  flex-direction: column;
+}
+.recent-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.recent-row:first-child {
+  border-top: 0;
+}
+.recent-row .badge {
+  margin-top: 4px;
+}
+.chart .bar {
+  min-height: 3px;
+}
+
+/* ── Editor de rutinas por días ───────────────────────────── */
+.routine-day-block {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-top: 10px;
+  background: #111111;
+}
+.routine-day-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.routine-day-head .select {
+  flex: 1;
+}
+
+/* ── PIN inicial: envío por WhatsApp ─────────────────────── */
+.pin-send {
+  margin: 14px 0 4px;
+  display: flex;
+  justify-content: center;
+}
+.pin-send .btn {
+  width: 100%;
+  text-decoration: none;
+  text-align: center;
+}
+
+/* ── Recepción en pestaña aparte (modo kiosco) ───────────── */
+body.reception-standalone {
+  min-height: 100vh;
+  padding: 20px;
+}
+body.reception-standalone #app {
+  max-width: 980px;
+  margin: 0 auto;
+}

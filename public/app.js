@@ -93,11 +93,13 @@ const PAY_STATUS = {
 };
 const PAY_METHOD = {
   MERCADO_PAGO: "Mercado Pago",
+  TRANSFER: "Transferencia",
   CASH: "Efectivo",
   OTHER_WALLET: "Otra billetera",
 };
 const PAY_METHOD_OPTIONS = [
-  { value: "MERCADO_PAGO", label: "Mercado Pago" },
+  { value: "MERCADO_PAGO", label: "Mercado Pago (pago automático desde socios)" },
+  { value: "TRANSFER", label: "Transferencia" },
   { value: "CASH", label: "Efectivo" },
   { value: "OTHER_WALLET", label: "Otra billetera" },
 ];
@@ -233,6 +235,8 @@ function feeClass(m) {
   return "muted";
 }
 const memberPhoneText = (m) => (m?.phone ? String(m.phone) : "Sin teléfono");
+const routineAuthorLabel = (r) =>
+  r?.authorRole === "TEACHER" ? `Profesor${r.authorName ? ` · ${r.authorName}` : ""}` : `Administrador${r.authorName ? ` · ${r.authorName}` : ""}`;
 
 /* ===================== Estado global ========================= */
 const state = {
@@ -347,14 +351,35 @@ function bindModalInteractions(modal) {
     update();
   }
 
-  // Agregar/quitar filas de ejercicio en rutina
-  const addEx = modal.querySelector("#add-exercise");
-  if (addEx) {
-    addEx.addEventListener("click", () => {
-      modal.querySelector("#routine-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
-      bindRemoveEx(modal);
+  // Editor de rutinas: días dinámicos con ejercicios.
+  const addDay = modal.querySelector("#add-day");
+  if (addDay) {
+    const bindDay = (dayEl) => {
+      dayEl.querySelector("[data-add-ex]").addEventListener("click", () => {
+        dayEl.querySelector(".day-exercises").insertAdjacentHTML("beforeend", routineExRows([null]));
+      });
+      dayEl.querySelector("[data-remove-day]").addEventListener("click", () => {
+        const blocks = modal.querySelectorAll("#routine-days [data-day]");
+        if (blocks.length > 1) dayEl.remove();
+        else dayEl.querySelector(".day-exercises").innerHTML = routineExRows([null]);
+      });
+      const bindEx = (row) => {
+        row.querySelector("[data-remove-ex]").onclick = () => {
+          const rows = dayEl.querySelectorAll(".day-exercises .exercise-form-row");
+          if (rows.length > 1) row.remove();
+          else row.querySelector('[name="exName"]').value = "";
+        };
+      };
+      dayEl.querySelectorAll(".day-exercises .exercise-form-row").forEach(bindEx);
+    };
+    modal.querySelectorAll("#routine-days [data-day]").forEach(bindDay);
+    addDay.addEventListener("click", () => {
+      const holder = document.createElement("div");
+      holder.innerHTML = routineDayBlock("Día 1", []);
+      const node = holder.firstElementChild;
+      modal.querySelector("#routine-days").appendChild(node);
+      bindDay(node);
     });
-    bindRemoveEx(modal);
   }
 }
 
@@ -475,10 +500,10 @@ function renderLogin(error) {
         <div class="login-logo"><img src="logo.png" alt="GYMCONTROL" /></div>
         <h1>GYMCONTROL</h1>
         <p class="login-sub">Ingresá con tu celular y tu PIN</p>
-        <form id="login-form">
+        <form id="login-form" novalidate>
           <div class="field">
             <label>Celular</label>
-            <input type="tel" name="phone" placeholder="Ej: 11 5320 4010" autocomplete="username" required />
+            <input type="tel" name="phone" inputmode="numeric" maxlength="20" placeholder="Ej: 11 5320 4010" autocomplete="username" autofocus required />
           </div>
           <div class="field">
             <label>PIN</label>
@@ -493,13 +518,20 @@ function renderLogin(error) {
   document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button");
+    const phone = String(e.target.phone.value || "").replace(/\D/g, "");
+    const pin = String(e.target.pin.value || "").trim();
+    if (phone.length < 6) {
+      renderLogin("Ingresá un celular válido.");
+      return;
+    }
+    if (!pin) {
+      renderLogin("Ingresá tu PIN.");
+      return;
+    }
     btn.disabled = true;
     btn.textContent = "Ingresando…";
     try {
-      state.user = await api.post("/api/auth/login", {
-        phone: e.target.phone.value,
-        pin: e.target.pin.value,
-      });
+      state.user = await api.post("/api/auth/login", { phone, pin });
       if (state.user.mustChangePin) {
         renderChangePin();
         return;
@@ -598,6 +630,7 @@ function shell() {
       <header class="topbar">
         <div><button class="mobile-menu" id="mobile-menu">☰</button><span class="crumb">GYMCONTROL / <strong>${esc((links.find((x) => x[0] === state.page) || [])[2] || "Panel general")}</strong></span></div>
         <div class="top-actions">
+          <button class="icon-btn" id="refresh-btn" data-action="refresh" title="Actualizar datos" aria-label="Actualizar datos">↻</button>
           <div class="user-chip"><div class="avatar">${initials(state.user.name)}</div><div><b>${esc(state.user.name)}</b><small>${ROLE_LABEL[role]}</small></div></div>
         </div>
       </header>
@@ -657,15 +690,77 @@ function dashboard() {
   return memberDashboard();
 }
 
+function barChart(items) {
+  const max = Math.max(1, ...items.map(([, v]) => Number(v) || 0));
+  return `<div class="chart">${items
+    .map(([label, v, disp]) => {
+      const h = Math.round((v / max) * 150);
+      return `<div class="bar-wrap"><span class="bar-value">${esc(disp ?? String(v))}</span><div class="bar" style="height:${h}px"></div><small>${esc(label)}</small></div>`;
+    })
+    .join("")}</div>`;
+}
+
+function monthlyRevenue() {
+  const paid = state.payments.filter((p) => p.status === "PAID");
+  const byMonth = {};
+  paid.forEach((p) => {
+    const key = p.billingMonth || (p.date ? p.date.slice(0, 7) : "");
+    if (!key) return;
+    byMonth[key] = (byMonth[key] || 0) + Number(p.amount || 0);
+  });
+  const current = todayISO().slice(0, 7);
+  const months = [];
+  for (let i = 5; i >= 0; i--) months.push(addMonthsKey(current, -i));
+  return months.map((m) => {
+    const v = Math.round(byMonth[m] || 0);
+    return [monthLabel(m).split(" ")[0], v, v > 0 ? money(v) : "0"];
+  });
+}
+
+function attendanceByWeekday() {
+  const labels = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+  const counts = [0, 0, 0, 0, 0, 0, 0];
+  state.attendance.forEach((a) => {
+    const d = new Date(`${a.date}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return;
+    const wd = (d.getDay() + 6) % 7; // lunes = 0
+    counts[wd] += 1;
+  });
+  return labels.map((l, i) => [l, counts[i]]);
+}
+
+function recentPaymentsHtml() {
+  const list = state.payments.slice(0, 8);
+  if (!list.length) return '<p class="subtext">Sin cobros registrados.</p>';
+  return `<div class="recent-list">${list
+    .map(
+      (p) => `<div class="recent-row"><div><b>${esc(p.memberName)}</b><span class="subtext">${fmtDate(p.date)} · ${esc(methodLabel(p.method))}</span></div><div style="text-align:right"><b>${money(p.amount)}</b><div>${payStatusBadge(p.status)}</div></div></div>`,
+    )
+    .join("")}</div>`;
+}
+
+function adminAlerts() {
+  const nearDue = state.members.filter((m) => m.feeStatus === "PENDIENTE");
+  const pending = state.payments.filter((p) => ["PENDING_CONFIRMATION", "PENDING"].includes(p.status));
+  const overdue = state.members.filter((m) => m.feeStatus === "VENCIDA");
+  const overdueAmount = overdue.reduce((a, m) => a + Number(m.overdueAmount || 0), 0);
+  const pendingAmount = pending.reduce((a, p) => a + Number(p.amount || 0), 0);
+  return `<div class="card"><div class="card-head"><h3>Alertas importantes</h3><button class="link-btn" data-page="payments">Ver cobros →</button></div><div class="alert-list">
+    <div class="alert"><span class="alert-icon">◷</span><div><strong>Cuotas próximas a vencer</strong><span>${nearDue.length} socios con cuota pendiente (vence el día 10).</span></div></div>
+    <div class="alert"><span class="alert-icon">$</span><div><strong>Pagos esperando confirmación</strong><span>${pending.length} pagos · ${money(pendingAmount)}.</span></div></div>
+    <div class="alert"><span class="alert-icon">!</span><div><strong>Socios con cuota vencida</strong><span>${overdue.length} socios sin acceso · ${money(overdueAmount)}.</span></div></div>
+  </div></div>`;
+}
+
 function adminDashboard() {
   const s = state.stats || {};
   const todayCount = state.attendance.filter((a) => a.date === todayISO()).length;
   const enabled = Number(s.members?.["Al día"] ?? 0) + Number(s.members?.["Cuota pendiente"] ?? 0);
-  const overdue = state.members.filter((m) => m.feeStatus === "VENCIDA");
   return (
     heading("Panel general", `Buen día, ${state.user.name.split(" ")[0]}. 👋`, "Resumen operativo del gimnasio", '<button class="btn primary" data-page="access">⌁ Abrir recepción</button>') +
     `<div class="stats-grid">${stat("Socios habilitados", String(enabled), `${s.members?.total ?? 0} en total`, "♙", "positive")}${stat("Cobrado este mes", money(s.payments?.collectedThisMonth), `${s.payments?.collectedCount ?? 0} operaciones`, "↗", "positive")}${stat("Pendientes", money(s.payments?.pendingConfirmation), `${s.payments?.pendingCount ?? 0} pagos`, "◷", "warning")}${stat("Ingresos hoy", String(todayCount), "Registros de hoy", "✓", "positive")}</div>` +
-    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Estado de socios</h3><span>Distribución actual</span></div>${Object.entries(s.members || {}).filter(([k]) => k !== "total").map(([k, v]) => `<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;font-size:12px"><span>${esc(k)}</span><b>${v}</b></div><div class="progress"><i style="width:${(v / Math.max(s.members?.total, 1)) * 100}%"></i></div></div>`).join("")}</div><div class="card"><div class="card-head"><h3>Socios con cuota vencida</h3><button class="link-btn" data-page="payments">Ver cobros →</button></div><div class="alert-list">${overdue.slice(0, 5).map((m) => `<div class="alert"><span class="alert-icon">!</span><div><strong>${esc(m.name)}</strong><span>${esc(m.feeStatusLabel || "Cuota vencida")} · vencía ${fmtDate(m.nextDueDate)}</span></div>${waButton(m)}</div>`).join("") || '<p class="subtext">Sin socios con cuota vencida 🎉</p>'}</div></div></div>`
+    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Facturación por mes</h3><span>Últimos 6 meses</span></div>${barChart(monthlyRevenue())}</div>${adminAlerts()}</div>` +
+    `<div class="grid-2" style="margin-top:17px"><div class="card"><div class="card-head"><h3>Asistencias por día de la semana</h3><span>Totales</span></div>${barChart(attendanceByWeekday())}</div><div class="card"><div class="card-head"><h3>Actividad reciente de cobros</h3><button class="link-btn" data-page="payments">Ver todo →</button></div>${recentPaymentsHtml()}</div></div>`
   );
 }
 
@@ -725,7 +820,7 @@ PAGES.members = membersPage;
 function teachersPage() {
   return (
     heading("Equipo", "Profesores", `${state.teachers.length} profesores`, '<button class="btn primary" data-modal="teacher">+ Nuevo profesor</button>') +
-    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Profesor</th><th>Especialidad</th><th>Celular</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${state.teachers.map((t) => `<tr><td><div class="member"><div class="avatar">${initials(t.name)}</div><div><b>${esc(t.name)}</b><span class="subtext">DNI ${esc(t.dni)}</span></div></div></td><td>${esc(t.specialty || "—")}</td><td>${esc(t.phone)}</td><td>${badge(t.status === "INACTIVE" ? "Inactivo" : "Activo", t.status === "INACTIVE" ? "inactive" : "active")}</td><td><div class="row-actions"><button class="btn small" data-action="edit-teacher" data-id="${t.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${t.id}">PIN</button>${t.status === "INACTIVE" ? `<button class="btn small" data-action="reactivate-member" data-id="${t.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${t.id}">Baja</button>`}</div></td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin profesores.</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card table-card"><div class="table-scroll"><table><thead><tr><th>Profesor</th><th>Especialidad</th><th>Celular</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${state.teachers.map((t) => `<tr><td><div class="member"><div class="avatar">${initials(t.name)}</div><div><b>${esc(t.name)}</b><span class="subtext">DNI ${esc(t.dni)}</span></div></div></td><td>${esc(t.specialty || "—")}</td><td>${esc(t.phone)}</td><td>${badge(t.status === "INACTIVE" ? "Inactivo" : "Activo", t.status === "INACTIVE" ? "inactive" : "active")}</td><td><div class="row-actions">${waButton(t)}<button class="btn small" data-action="edit-teacher" data-id="${t.id}">Editar</button><button class="btn small" data-action="reset-pin" data-id="${t.id}">PIN</button>${t.status === "INACTIVE" ? `<button class="btn small" data-action="reactivate-member" data-id="${t.id}">Reactivar</button>` : `<button class="btn small danger" data-action="delete-member" data-id="${t.id}">Baja</button>`}</div></td></tr>`).join("") || '<tr><td colspan="5"><div class="empty">Sin profesores.</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 PAGES.teachers = teachersPage;
@@ -795,7 +890,7 @@ PAGES.plans = plansPage;
 function routinesPage() {
   return (
     heading("Entrenamiento", "Rutinas", "Plantillas con ejercicios por día", '<button class="btn primary" data-modal="routine">+ Nueva rutina</button>') +
-    `<div class="grid-3">${state.routines.map((r) => `<div class="card"><div class="card-head"><h3>${esc(r.name)}</h3></div><p class="subtext">${esc(r.desc || "")}</p>${(r.days || []).map((d) => `<div style="margin-top:10px"><b style="font-size:12px">${esc(d.day)}</b>${d.exercises.map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px"><button class="btn small" data-action="edit-routine" data-id="${r.id}">Editar</button>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-routine" data-id="${r.id}">Eliminar</button>` : ""}</div></div>`).join("") || '<div class="empty">Sin rutinas.</div>'}</div>`
+    `<div class="grid-3">${state.routines.map((r) => `<div class="card"><div class="card-head"><h3>${esc(r.name)}</h3></div><p class="subtext">${esc(r.desc || "")}</p><p class="subtext" style="margin-top:8px">Creada por <b style="color:var(--text)">${esc(routineAuthorLabel(r))}</b></p>${(r.days || []).map((d) => `<div style="margin-top:10px"><b style="font-size:12px">${esc(d.day)}</b>${d.exercises.map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`).join("")}</div>`).join("")}<div class="actions" style="margin-top:12px"><button class="btn small" data-action="edit-routine" data-id="${r.id}">Editar</button>${state.user.role === "ADMIN" ? `<button class="btn small danger" data-action="delete-routine" data-id="${r.id}">Eliminar</button>` : ""}</div></div>`).join("") || '<div class="empty">Sin rutinas.</div>'}</div>`
   );
 }
 PAGES.routines = routinesPage;
@@ -899,8 +994,6 @@ function staffAccess() {
       <div class="reception-head-actions">
         <div class="reception-counter"><b id="reception-count">${todayCount}</b><small>ingresos hoy</small></div>
         <button type="button" class="btn" data-action="reception-fullscreen" id="reception-fullscreen">Pantalla completa</button>
-        <button type="button" class="btn" data-page="attendance">Ver asistencias</button>
-        <button type="button" class="btn" data-page="dashboard">Volver al panel</button>
       </div>
     </div>
     <form id="access-form" class="reception-form" autocomplete="off" novalidate>
@@ -925,6 +1018,12 @@ function initReception() {
   const baseHint = "Teclado numérico o físico · Enter para consultar";
   let busy = false;
   let hintTimer = null;
+  let clearTimer = null;
+
+  const clearResult = () => {
+    clearTimer = null;
+    if (result) result.innerHTML = accessResultHtml(null);
+  };
 
   const focusInput = () => {
     if (document.body.classList.contains("reception-mode") && document.activeElement !== input) {
@@ -998,6 +1097,7 @@ function initReception() {
     }
     busy = true;
     input.readOnly = true;
+    clearTimeout(clearTimer);
     result.innerHTML = `<div class="reception-loading"><span class="reception-spinner"></span>Consultando DNI ${esc(dni)}…</div>`;
     try {
       const data = await api.post("/api/attendance/access", { dni });
@@ -1024,7 +1124,8 @@ function initReception() {
       busy = false;
       input.readOnly = false;
       input.value = "";
-      // El campo se limpia y recupera el foco para la siguiente consulta.
+      // El resultado queda visible 5 segundos y luego se limpia para el próximo socio.
+      clearTimer = setTimeout(clearResult, 5000);
       requestAnimationFrame(focusInput);
       setTimeout(focusInput, 60);
     }
@@ -1038,6 +1139,7 @@ function initReception() {
   focusInput();
   pageCleanup.push(() => {
     clearTimeout(hintTimer);
+    clearTimeout(clearTimer);
     document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("click", onClick);
     document.removeEventListener("keydown", onKeyDown);
@@ -1101,19 +1203,19 @@ PAGES["my-payments"] = myPaymentsPage;
 function myRoutinePage() {
   const r = state.myRoutine;
   const routine = r?.routine;
-  const customDays = r?.customDays || [];
-  const today = DAYS[new Date().getDay() === 0 ? 6 : new Date().getDay() - 1];
+  const days = routine?.days || [];
 
-  const renderDay = (day, exercises) => `<div class="routine-day-panel"><div class="card-head"><h3>${day}</h3><span>${exercises.length} ejercicios</span></div>${exercises.map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`).join("") || '<p class="subtext">Sin ejercicios este día.</p>'}</div>`;
-
-  const customFor = (day) => customDays.find((d) => d.day === day)?.exercises || null;
-  const templateFor = (day) => routine?.days?.find((d) => d.day === day)?.exercises || [];
+  const renderDay = (day) =>
+    `<div class="routine-day-panel"><div class="card-head"><h3>${esc(day.day)}</h3><span>${day.exercises.length} ejercicios</span></div>${day.exercises
+      .map((ex) => `<div class="exercise"><b>${esc(ex.name)}</b><span>${esc(ex.sets)} × ${esc(ex.reps)} · ${ex.restSeconds}s</span></div>`)
+      .join("") || '<p class="subtext">Sin ejercicios este día.</p>'}</div>`;
 
   return (
     heading("Mi espacio", "Mi rutina", routine ? esc(routine.name) : "Sin rutina asignada") +
-    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>RUTINA</small><strong>${routine ? esc(routine.name) : "—"}</strong></div><div class="detail-item"><small>HOY</small><strong>${today}</strong></div></div></div>` +
-    `<div style="margin-top:17px">${renderDay(today, customFor(today) || templateFor(today))}</div>` +
-    (customDays.length ? `<div class="pending-days"><strong>Días personalizados</strong>${customDays.map((d) => `<span>${esc(d.day)}</span>`).join("")}<small>Estos días fueron ajustados por tu profesor.</small></div>` : "")
+    `<div class="card"><div class="detail-grid"><div class="detail-item"><small>RUTINA</small><strong>${routine ? esc(routine.name) : "—"}</strong></div><div class="detail-item"><small>CANTIDAD DE DÍAS</small><strong>${days.length}</strong></div></div></div>` +
+    (days.length
+      ? `<div style="margin-top:17px;display:grid;gap:14px">${days.map(renderDay).join("")}</div>`
+      : '<div class="empty" style="margin-top:17px">Sin rutina asignada. Pedísela a tu profesor.</div>')
   );
 }
 PAGES["my-routine"] = myRoutinePage;
@@ -1292,11 +1394,11 @@ function memberPaymentModal() {
   );
 }
 
+const DAY_OPTIONS = ["Día 1", "Día 2", "Día 3", "Día 4", "Día 5", "Día 6", "Día 7"];
+
 function routineModal(id = null) {
   const existing = id ? state.routines.find((r) => r.id === id) : null;
-  const days = existing?.days || [];
-  const day = "Lunes";
-  const exs = days.find((d) => d.day === day)?.exercises || [];
+  const days = existing?.days?.length ? existing.days : [{ day: "Día 1", exercises: [] }];
   return showModal(
     existing ? "Editar rutina" : "Nueva rutina",
     `<form id="routine-form" data-id="${existing?.id || ""}">
@@ -1304,11 +1406,31 @@ function routineModal(id = null) {
         ${field("Nombre", "name", existing?.name || "", "Ej: Fuerza e hipertrofia")}
         ${field("Descripción", "desc", existing?.desc || "", "Objetivo del plan")}
       </div>
-      <div class="field full" style="margin-top:13px"><label>Ejercicios (${day})</label><div class="exercise-form-labels"><span>Nombre</span><span>Series</span><span>Reps</span><span>Descanso (s)</span><span></span></div><div id="routine-exercises">${routineExRows(exs)}</div><button type="button" class="btn small" id="add-exercise" style="margin-top:10px">+ Agregar ejercicio</button></div>
+      <div class="field full" style="margin-top:14px">
+        <label>Días de entrenamiento</label>
+        <div id="routine-days">${days.map((d) => routineDayBlock(d.day, d.exercises || [])).join("")}</div>
+        <button type="button" class="btn small" id="add-day" style="margin-top:12px">+ Agregar día</button>
+      </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`,
   );
 }
+
+function routineDayBlock(dayName, exs) {
+  const opts = DAY_OPTIONS.includes(dayName)
+    ? DAY_OPTIONS
+    : [dayName, ...DAY_OPTIONS];
+  return `<div class="routine-day-block" data-day>
+    <div class="routine-day-head">
+      <select class="select" name="dayLabel">${opts.map((o) => `<option value="${esc(o)}" ${o === dayName ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
+      <button type="button" class="link-btn" data-remove-day>Quitar día</button>
+    </div>
+    <div class="exercise-form-labels"><span>Nombre</span><span>Series</span><span>Reps</span><span>Descanso (s)</span><span></span></div>
+    <div class="day-exercises">${routineExRows(exs)}</div>
+    <button type="button" class="btn small" data-add-ex style="margin-top:8px">+ Agregar ejercicio</button>
+  </div>`;
+}
+
 function routineExRows(exs) {
   const rows = exs.length ? exs : [null];
   return rows.map((ex) => `<div class="exercise-form-row"><input name="exName" value="${esc(ex?.name || "")}" placeholder="Press banca"><input name="exSets" value="${esc(ex?.sets || "3")}"><input name="exReps" value="${esc(ex?.reps || "10")}"><input name="exRest" type="number" value="${ex?.restSeconds ?? 60}"><button type="button" class="link-btn" data-remove-ex>✕</button></div>`).join("");
@@ -1362,13 +1484,20 @@ function changePinModal() {
   );
 }
 
-function showPinModal(name, pin) {
-  showModal(
+function showPinModal(name, pin, phone = null) {
+  const num = whatsappNumber(phone);
+  const msg = `Hola ${name}, te creamos tu cuenta en GYMCONTROL. Tu PIN de acceso es ${pin}. Recordá cambiarlo en tu primer ingreso.`;
+  return showModal(
     "PIN inicial generado",
     `<div class="confirmation-modal">
       <p style="color:var(--muted);margin:0 0 6px">El PIN inicial de <b style="color:var(--text)">${esc(name)}</b> es:</p>
       <div style="font:700 30px 'Space Grotesk';letter-spacing:6px;color:var(--lime);margin:14px 0">${esc(pin)}</div>
       <p class="subtext">Se muestra una sola vez. El usuario deberá cambiarlo en su primer ingreso.</p>
+      <div class="pin-send">
+        ${num
+          ? `<a class="btn primary" href="https://wa.me/${esc(num)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener noreferrer">Enviar PIN por WhatsApp</a>`
+          : `<span class="subtext" style="color:var(--red)">El usuario no tiene teléfono registrado: no se puede enviar por WhatsApp.</span>`}
+      </div>
       <div class="modal-actions"><button class="btn primary" data-close>Entendido</button></div>
     </div>`,
   );
@@ -1384,14 +1513,33 @@ async function handleAction(action, id, data = null) {
         renderLogin();
         return;
 
+      case "refresh": {
+        const btn = document.getElementById("refresh-btn");
+        if (btn) btn.classList.add("spinning");
+        try {
+          await refresh();
+          toast("Datos actualizados");
+        } finally {
+          btn?.classList.remove("spinning");
+        }
+        return;
+      }
+
       case "change-pin":
         changePinModal();
         return;
 
       case "reset-pin": {
-        const res = await api.post(`/api/users/${id}/reset-pin`);
         const u = [...state.members, ...state.teachers].find((x) => x.id === id);
-        showPinModal(u?.name || "Usuario", res.pin);
+        const ok = await confirmDialog({
+          title: "Generar nuevo PIN",
+          message: `Se va a generar un nuevo PIN para ${u?.name || "el usuario"}. El PIN actual dejará de funcionar y deberá cambiarse en el próximo ingreso.`,
+          confirmText: "Generar PIN",
+          danger: true,
+        });
+        if (!ok) return;
+        const res = await api.post(`/api/users/${id}/reset-pin`);
+        showPinModal(u?.name || "Usuario", res.pin, u?.phone || null);
         return;
       }
 
@@ -1600,8 +1748,8 @@ function bindPage() {
     const kind = f.dataset.kind;
     const id = f.dataset.id;
     const payload = {
-      name: d.name,
-      dni: d.dni,
+      name: d.name.trim(),
+      dni: d.dni.trim(),
       phone: d.phone,
       role: kind === "teacher" ? "TEACHER" : "MEMBER",
       specialty: kind === "teacher" ? d.specialty : undefined,
@@ -1616,11 +1764,13 @@ function bindPage() {
       closeModal();
     } else {
       const res = await api.post("/api/users", payload);
-      // Cerrar solo el formulario y dejar visible el modal con el PIN inicial.
       closeModal();
-      showPinModal(res.user.name, res.pin);
-      toast("Creado correctamente");
+      // La primera cuota del alta ya queda registrada como paga.
+      toast("Socio creado con su primera cuota paga");
+      showPinModal(res.user.name, res.pin, res.user.phone || null);
     }
+    // Vuelve a la lista correspondiente y refresca los datos.
+    state.page = kind === "teacher" ? "teachers" : "members";
     await refresh();
   });
 
@@ -1698,16 +1848,21 @@ function bindPage() {
 
   bindForm("routine-form", async (f, d) => {
     const id = f.dataset.id;
-    const rows = [...f.querySelectorAll(".exercise-form-row")];
-    const exercises = rows
-      .map((r) => ({
-        name: r.querySelector('[name="exName"]').value.trim(),
-        sets: r.querySelector('[name="exSets"]').value.trim() || "3",
-        reps: r.querySelector('[name="exReps"]').value.trim() || "10",
-        restSeconds: Number(r.querySelector('[name="exRest"]').value) || 60,
-      }))
-      .filter((e) => e.name);
-    const payload = { name: d.name, desc: d.desc, days: [{ day: "Lunes", exercises }] };
+    const days = [...f.querySelectorAll("#routine-days [data-day]")]
+      .map((dayEl) => {
+        const dayName = dayEl.querySelector('[name="dayLabel"]').value;
+        const exercises = [...dayEl.querySelectorAll(".exercise-form-row")]
+          .map((r) => ({
+            name: r.querySelector('[name="exName"]').value.trim(),
+            sets: r.querySelector('[name="exSets"]').value.trim() || "3",
+            reps: r.querySelector('[name="exReps"]').value.trim() || "10",
+            restSeconds: Number(r.querySelector('[name="exRest"]').value) || 60,
+          }))
+          .filter((e) => e.name);
+        return { day: dayName, exercises };
+      })
+      .filter((d) => d.exercises.length);
+    const payload = { name: d.name.trim(), desc: d.desc, days };
     if (id) await api.patch(`/api/routines/${id}`, payload);
     else await api.post("/api/routines", payload);
     toast("Rutina guardada");
@@ -1791,6 +1946,12 @@ function renderHistory() {
 document.addEventListener("click", (e) => {
   const pageEl = e.target.closest("[data-page]");
   if (pageEl) {
+    // La recepción (control de acceso por DNI) se abre en una pestaña aparte
+    // para admin/profesor; el socio ve "Mi acceso" dentro de la app.
+    if (pageEl.dataset.page === "access" && state.user?.role !== "MEMBER") {
+      window.open("/reception", "_blank", "noopener");
+      return;
+    }
     state.page = pageEl.dataset.page;
     render();
     return;
@@ -1821,6 +1982,29 @@ document.addEventListener("click", (e) => {
 
 /* ========================== Init ============================= */
 async function init() {
+  // La recepción se abre en una pestaña aparte (/reception) en modo kiosco:
+  // sin menú lateral ni barra superior, solo el control de acceso.
+  const standaloneReception = location.pathname.replace(/\/+$/, "").endsWith("/reception");
+  if (standaloneReception) {
+    try {
+      state.user = await api.get("/api/auth/me");
+    } catch (err) {
+      renderLogin(err.status === 401 ? undefined : err.message);
+      return;
+    }
+    if (state.user.role === "MEMBER") {
+      document.body.classList.remove("reception-mode");
+      document.getElementById("app").innerHTML =
+        '<div class="login-shell"><div class="login-card"><h1>Acceso restringido</h1><p class="login-sub">Esta pantalla es solo para administradores y profesores.</p></div></div>';
+      return;
+    }
+    document.body.classList.add("reception-mode", "reception-standalone");
+    await loadAll();
+    document.getElementById("app").innerHTML = staffAccess();
+    bindPage();
+    return;
+  }
+
   try {
     state.user = await api.get("/api/auth/me");
     await loadAll();

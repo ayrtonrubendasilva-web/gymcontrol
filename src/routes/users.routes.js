@@ -9,6 +9,7 @@ import { todayISO, toISODate } from "../lib/dates.js";
 import {
   USER_BILLING_INCLUDE,
   computeMemberBilling,
+  periodFromBillingMonth,
   syncAllMembersBilling,
   syncMemberBillingInTx,
 } from "../lib/billing.js";
@@ -122,10 +123,36 @@ router.post(
       data.periodEnd = null;
     }
 
-    const created = await prisma.user.create({ data });
-    if (d.role === "MEMBER") {
-      await syncMemberBillingInTx(prisma, created.id, today);
-    }
+    const created = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({ data });
+      if (d.role === "MEMBER" && d.planId) {
+        // El alta de un socio implica el pago de su primera cuota: se registra
+        // automáticamente como PAGADO y su próximo vencimiento queda el mes siguiente.
+        const plan = await tx.plan.findUnique({ where: { id: d.planId } });
+        const month = today.slice(0, 7);
+        const period = periodFromBillingMonth(month, 1);
+        await tx.payment.create({
+          data: {
+            userId: user.id,
+            amount: plan.price,
+            date: today,
+            method: "CASH",
+            status: "PAID",
+            note: "Primera cuota (alta de socio)",
+            cycles: 1,
+            billingMonth: month,
+            periodStart: period.start,
+            periodEnd: period.end,
+            credited: true,
+          },
+        });
+      }
+      if (d.role === "MEMBER") {
+        await syncMemberBillingInTx(tx, user.id, today);
+      }
+      return user;
+    });
+
     const user = await prisma.user.findUnique({
       where: { id: created.id },
       include: USER_BILLING_INCLUDE,

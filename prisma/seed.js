@@ -82,10 +82,12 @@ async function main() {
       data: {
         name: routine.name,
         desc: routine.desc,
+        authorRole: "ADMIN",
+        authorName: process.env.SEED_ADMIN_NAME || "Administrador",
         days: {
           create: [
             {
-              day: "Lunes",
+              day: "Día 1",
               exercises: {
                 create: routine.exercises.map((ex, i) => ({
                   ...parseExercise(ex),

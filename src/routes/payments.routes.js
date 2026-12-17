@@ -22,7 +22,7 @@ import {
 
 const router = Router();
 
-const METHOD = ["MERCADO_PAGO", "CASH", "OTHER_WALLET"];
+const METHOD = ["MERCADO_PAGO", "TRANSFER", "CASH", "OTHER_WALLET"];
 const STATUS = ["PAID", "PENDING", "PENDING_CONFIRMATION", "OVERDUE", "REJECTED"];
 const BLOCKING_STATUSES = ["PAID", "PENDING", "PENDING_CONFIRMATION"];
 const billingMonthSchema = z

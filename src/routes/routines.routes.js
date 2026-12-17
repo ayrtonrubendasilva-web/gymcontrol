@@ -50,6 +50,8 @@ router.post(
       data: {
         name: d.name.trim(),
         desc: d.desc?.trim() || null,
+        authorRole: req.user.role,
+        authorName: req.user.name,
         days: {
           create: d.days.map((day) => ({
             day: day.day,

@@ -34,7 +34,8 @@ enum PaymentStatus {
 }
 
 enum PaymentMethod {
-  MERCADO_PAGO
+  MERCADO_PAGO // pago automático desde la plataforma de socios
+  TRANSFER // transferencia bancaria
   CASH
   OTHER_WALLET
 }
@@ -106,20 +107,22 @@ model Plan {
 
 // ── Rutinas (plantillas con ejercicios por día) ─────────────
 model Routine {
-  id        Int          @id @default(autoincrement())
-  name      String       @unique
-  desc      String?
-  days      RoutineDay[]
-  users     User[]
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
+  id         Int          @id @default(autoincrement())
+  name       String       @unique
+  desc       String?
+  authorRole String? // ADMIN | TEACHER
+  authorName String?
+  days       RoutineDay[]
+  users      User[]
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
 }
 
 model RoutineDay {
   id        Int        @id @default(autoincrement())
   routineId Int
   routine   Routine    @relation(fields: [routineId], references: [id], onDelete: Cascade)
-  day       String // Lunes..Domingo
+  day       String // Día 1..Día 7 (etiqueta libre)
   exercises Exercise[]
 
   @@unique([routineId, day])

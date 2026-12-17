@@ -93,7 +93,13 @@ export function serializeExercise(ex) {
 
 export function serializeRoutine(r, { withDays = true } = {}) {
   if (!r) return null;
-  const out = { id: r.id, name: r.name, desc: r.desc };
+  const out = {
+    id: r.id,
+    name: r.name,
+    desc: r.desc,
+    authorRole: r.authorRole || null,
+    authorName: r.authorName || null,
+  };
   if (withDays && r.days) {
     out.days = r.days.map((d) => ({
       id: d.id,
