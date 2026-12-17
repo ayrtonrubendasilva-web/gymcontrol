@@ -503,6 +503,20 @@ async function refresh() {
   render();
 }
 
+// Refresca solo las asistencias y actualiza los contadores visibles,
+// sin recargar toda la página (usado para sincronizar la recepción con el panel).
+async function refreshAttendanceOnly() {
+  try {
+    const attendance = await api.get("/api/attendance");
+    state.attendance = attendance || [];
+    if (["dashboard", "attendance", "my-attendance", "access"].includes(state.page)) {
+      render();
+    }
+  } catch {
+    /* ignorar errores transitorios */
+  }
+}
+
 /* ====================== Navegación =========================== */
 const NAV = {
   ADMIN: [
@@ -942,11 +956,57 @@ function routinesPage() {
 PAGES.routines = routinesPage;
 
 /* ---------- Asistencias (admin/teacher) ---------- */
+function attendanceStats() {
+  const list = state.attendance;
+  const month = todayISO().slice(0, 7);
+
+  let last = null;
+  const byHour = {};
+  list.forEach((a) => {
+    const t = new Date(`${a.date}T${a.time || "00:00"}:00`).getTime();
+    if (!Number.isNaN(t) && (!last || t > last.t)) last = { a, t };
+    const h = String(a.time || "").slice(0, 2);
+    if (h) byHour[h] = (byHour[h] || 0) + 1;
+  });
+
+  let peakHour = null;
+  let peakCount = 0;
+  for (const [h, c] of Object.entries(byHour)) {
+    if (c > peakCount) { peakCount = c; peakHour = h; }
+  }
+
+  const daysAtPeak = new Set();
+  list.forEach((a) => {
+    if (String(a.time || "").slice(0, 2) === peakHour) daysAtPeak.add(a.date);
+  });
+  const avgPeak = daysAtPeak.size ? peakCount / daysAtPeak.size : 0;
+
+  const newMembers = state.members.filter((m) => m.joinedAt && m.joinedAt.slice(0, 7) === month).length;
+
+  const activeThisMonth = new Set(
+    list.filter((a) => a.date && a.date.slice(0, 7) === month).map((a) => a.userId),
+  ).size;
+  const retention = state.members.length ? Math.round((activeThisMonth / state.members.length) * 100) : 0;
+
+  return { last, peakHour, avgPeak, newMembers, retention };
+}
+
+function paymentsByMethod() {
+  const counts = { MERCADO_PAGO: 0, TRANSFER: 0, CASH: 0, OTHER_WALLET: 0 };
+  state.payments.forEach((p) => {
+    if (p.method in counts) counts[p.method] += 1;
+  });
+  return Object.entries(counts).map(([m, c]) => [PAY_METHOD[m] || m, c]);
+}
+
 function attendancePage() {
   const today = state.attendance.filter((a) => a.date === todayISO());
+  const s = attendanceStats();
   return (
     heading("Registro", "Asistencias", "Ingresos de los socios", '<button class="btn primary" data-page="access">⌁ Ir a recepción</button>') +
-    `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}</div>` +
+    `<div class="stats-grid">${stat("Ingresos hoy", String(today.length), "Registros de hoy", "✓", "positive")}${stat("Último ingreso", s.last ? `${fmtDate(s.last.a.date)} · ${s.last.a.time}` : "—", "Más reciente", "◷", "positive")}${stat("Hora pico", s.peakHour ? `${s.peakHour}:00` : "—", "Más concurrida", "◒", "positive")}${stat("Ocupación media", s.peakHour ? `${s.avgPeak.toFixed(1)} socios` : "—", "En hora pico", "◔", "positive")}</div>` +
+    `<div class="stats-grid">${stat("Retención mensual", `${s.retention}%`, "Vinieron al menos 1 vez", "♙", "positive")}${stat("Socios nuevos", String(s.newMembers), "Este mes", "✦", "positive")}${stat("Total registrado", String(state.attendance.length), "Historial", "◒", "positive")}</div>` +
+    (state.user.role === "ADMIN" ? `<div class="card" style="margin-bottom:17px"><div class="card-head"><h3>Pagos por método</h3><span>Cómo pagan los socios</span></div>${barChart(paymentsByMethod())}</div>` : "") +
     `<div class="card table-card"><div class="table-toolbar"><input class="search" id="attendance-search" placeholder="⌕  Buscar socio o DNI..."><input class="input" type="date" id="attendance-date"></div><div class="table-scroll"><table><thead><tr><th>Socio</th><th>Fecha</th><th>Hora</th><th>Método</th><th>Estado</th><th>Contacto</th></tr></thead><tbody id="attendance-body">${attendanceRows(state.attendance)}</tbody></table></div></div>`
   );
 }
@@ -1153,6 +1213,8 @@ function initReception() {
         if (!state.attendance.some((a) => a.id === att.id)) {
           state.attendance.unshift(att);
           if (countEl) countEl.textContent = String(state.attendance.filter((a) => a.date === todayISO()).length);
+          // Avisa a las otras pestañas (panel) que cambió el ingreso de hoy.
+          try { localStorage.setItem("gymcontrol:attendance:changed", String(Date.now())); } catch { /* sin acceso a storage */ }
         }
       }
       setHint(baseHint);
@@ -1367,6 +1429,38 @@ function planModal(id = null) {
         ${field("Descripción", "desc", existing?.desc || "", "Breve descripción")}
       </div>
       <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
+    </form>`,
+  );
+}
+
+// Eliminar plan: si tiene socios, permite elegir a qué plan reasignarlos.
+function planDeleteModal(id) {
+  const p = state.plans.find((x) => x.id === id);
+  if (!p) return toast("Plan no encontrado");
+  const others = state.plans.filter((x) => x.id !== id);
+
+  if (!p.memberCount) {
+    confirmDialog({ title: "Eliminar plan", message: `¿Eliminar el plan ${p.name}?` }).then(async (ok) => {
+      if (!ok) return;
+      try {
+        await api.del(`/api/plans/${id}`);
+        toast("Plan eliminado");
+        await refresh();
+      } catch (err) {
+        toast(err.message || "No se pudo eliminar el plan");
+      }
+    });
+    return;
+  }
+
+  if (!others.length) return toast("No hay otro plan al cual reasignar los socios");
+
+  return showModal(
+    `Eliminar plan ${p.name}`,
+    `<form id="plan-delete-form" data-id="${p.id}">
+      <p style="color:var(--muted);margin:0 0 14px">Este plan tiene <b style="color:var(--text)">${p.memberCount} socio${p.memberCount > 1 ? "s" : ""}</b> asignados. Elegí el plan al que se van a mover:</p>
+      <div class="field"><label>Reasignar a</label><select class="select" name="reassignTo">${others.map((o) => `<option value="${o.id}">${esc(o.name)} (${o.memberCount} socios)</option>`).join("")}</select></div>
+      <div class="modal-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn danger">Eliminar y reasignar</button></div>
     </form>`,
   );
 }
@@ -1636,26 +1730,9 @@ async function handleAction(action, id, data = null) {
       case "edit-plan":
         planModal(id);
         return;
-      case "delete-plan": {
-        const p = state.plans.find((x) => x.id === id);
-        const ok = await confirmDialog({ title: "Eliminar plan", message: `¿Eliminar el plan ${p?.name}? ${p?.memberCount ? `Tiene ${p.memberCount} socios asignados.` : ""}` });
-        if (!ok) return;
-        try {
-          await api.del(`/api/plans/${id}`);
-        } catch (err) {
-          if (err.status === 409) {
-            // Reasignar a otro plan
-            const target = state.plans.find((x) => x.id !== id);
-            if (!target) return toast("No hay otro plan para reasignar");
-            const ok2 = await confirmDialog({ title: "Reasignar socios", message: `Se moverán ${err.details?.memberCount ?? p?.memberCount} socios a "${target.name}".`, confirmText: "Reasignar y eliminar" });
-            if (!ok2) return;
-            await api.del(`/api/plans/${id}?reassignTo=${target.id}`);
-            toast("Plan eliminado y socios reasignados");
-          } else throw err;
-        }
-        await refresh();
+      case "delete-plan":
+        planDeleteModal(id);
         return;
-      }
 
       case "confirm-payment":
         await api.post(`/api/payments/${id}/confirm`);
@@ -1866,6 +1943,14 @@ function bindPage() {
     await refresh();
   });
 
+  bindForm("plan-delete-form", async (f, d) => {
+    const id = f.dataset.id;
+    await api.del(`/api/plans/${id}?reassignTo=${d.reassignTo}`);
+    toast("Plan eliminado y socios reasignados");
+    closeModal();
+    await refresh();
+  });
+
   bindForm("payment-form", async (f, d) => {
     const id = f.dataset.id;
     const cycles = Math.max(1, Number(d.cycles) || 1);
@@ -2053,6 +2138,12 @@ document.addEventListener("click", (e) => {
 });
 
 /* ========================== Init ============================= */
+// Sincroniza la recepción (otra pestaña) con este panel: cuando se registra
+// una asistencia, el contador de "ingresos hoy" se actualiza automáticamente.
+window.addEventListener("storage", (e) => {
+  if (e.key === "gymcontrol:attendance:changed") refreshAttendanceOnly();
+});
+
 async function init() {
   // La recepción se abre en una pestaña aparte (/reception) en modo kiosco:
   // sin menú lateral ni barra superior, solo el control de acceso.
