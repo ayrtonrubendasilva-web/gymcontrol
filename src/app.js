@@ -17,6 +17,7 @@ import attendanceRoutes from "./routes/attendance.routes.js";
 import evaluationRoutes from "./routes/evaluations.routes.js";
 import announcementRoutes from "./routes/announcements.routes.js";
 import statsRoutes from "./routes/stats.routes.js";
+import reportsRoutes from "./routes/reports.routes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "..", "public");
@@ -63,6 +64,7 @@ app.use("/api/attendance", attendanceRoutes);
 app.use("/api/evaluations", evaluationRoutes);
 app.use("/api/announcements", announcementRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/reports", reportsRoutes);
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "gymcontrol" }));
 

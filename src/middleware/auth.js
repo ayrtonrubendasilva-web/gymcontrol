@@ -1,6 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 import { verifyToken, AUTH_COOKIE } from "../lib/auth.js";
 import { unauthorized, forbidden } from "../lib/http.js";
+import config from "../config.js";
 
 // Requiere sesión: lee el JWT de la cookie y carga el usuario.
 export async function requireAuth(req, _res, next) {
@@ -12,6 +13,13 @@ export async function requireAuth(req, _res, next) {
     try {
       payload = verifyToken(token);
     } catch {
+      return next(unauthorized("Sesión vencida o inválida"));
+    }
+
+    // Límite absoluto de sesión (8 horas desde el ingreso), incluso para
+    // tokens emitidos antes de que rigiera el máximo actual.
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iat && nowSec - payload.iat > config.jwtExpiresHours * 3600) {
       return next(unauthorized("Sesión vencida o inválida"));
     }
 

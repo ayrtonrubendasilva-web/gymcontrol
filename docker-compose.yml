@@ -11,7 +11,7 @@ services:
       # Conexión a tu servicio PostgreSQL (definida en Dokploy como variable de entorno)
       DATABASE_URL: ${DATABASE_URL}
       JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRES_HOURS: ${JWT_EXPIRES_HOURS:-12}
+      JWT_EXPIRES_HOURS: ${JWT_EXPIRES_HOURS:-8}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       # Seed del primer administrador (opcional)
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Administrador}

@@ -103,7 +103,7 @@ router.post(
       // Sobre HTTP (servidor actual sin TLS) debe ir sin ese flag,
       // si no el navegador no lo guarda y "no hay sesión iniciada".
       secure: req.secure,
-      maxAge: parseInt(config.jwtExpires) * 3600000,
+      maxAge: config.jwtExpiresHours * 3600000,
     });
 
     return res.json({ ok: true, data: serializeUser(fresh, today) });

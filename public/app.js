@@ -271,6 +271,29 @@ function billingPeriodRange(monthKey, cycles = 1) {
   const end = monthEndISO(addMonthsKey(monthKey, Math.max(1, Number(cycles || 1)) - 1));
   return `${fmtDate(start)} al ${fmtDate(end)}`;
 }
+function monthDiff(fromKey, toKey) {
+  const [fy, fm] = String(fromKey || "").split("-").map(Number);
+  const [ty, tm] = String(toKey || "").split("-").map(Number);
+  if (!fy || !fm || !ty || !tm) return 0;
+  return (ty - fy) * 12 + (tm - fm);
+}
+function monthShortLabel(monthKey) {
+  const [y, m] = String(monthKey || "").split("-").map(Number);
+  if (!y || !m) return monthKey || "";
+  const txt = new Intl.DateTimeFormat("es-AR", { month: "short", timeZone: "UTC" })
+    .format(new Date(Date.UTC(y, m - 1, 1)))
+    .replace(/\./g, "");
+  return `${txt} ${String(y).slice(2)}`;
+}
+function compactMoney(n) {
+  const v = Math.round(Number(n) || 0);
+  if (Math.abs(v) >= 1000000) {
+    const m = (v / 1000000).toFixed(v % 1000000 === 0 ? 0 : 1).replace(".", ",");
+    return `$${m}M`;
+  }
+  if (Math.abs(v) >= 1000) return `$${Math.round(v / 1000)}k`;
+  return `$${v}`;
+}
 // Clase visual para el estado de cuota del socio.
 function feeClass(m) {
   const f = m?.feeStatus || (m?.membershipStatus === "Al día" ? "AL_DIA" : "");
@@ -850,6 +873,222 @@ function barChart(items) {
     .join("")}</div>`;
 }
 
+// ── Gráfico de líneas: evolución mensual de cobros ──────────
+// Destaca el primer registro y el más actual con colores, etiquetas y valores.
+function monthlyRevenueEvolution() {
+  const current = todayISO().slice(0, 7);
+  const byMonth = {};
+  const keys = [];
+  state.payments.forEach((p) => {
+    if (p.status === "PAID") {
+      const key = p.billingMonth || (p.date ? p.date.slice(0, 7) : "");
+      if (/^\d{4}-\d{2}$/.test(key || "")) {
+        byMonth[key] = (byMonth[key] || 0) + Number(p.amount || 0);
+      }
+    }
+    if (p.date && /^\d{4}-\d{2}/.test(p.date)) keys.push(p.date.slice(0, 7));
+  });
+  state.members.forEach((m) => {
+    if (m.joinedAt && /^\d{4}-\d{2}/.test(m.joinedAt)) keys.push(m.joinedAt.slice(0, 7));
+  });
+  Object.keys(byMonth).forEach((k) => keys.push(k));
+  const valid = keys.filter((k) => k <= current).sort();
+  if (!valid.length) return { points: [], truncated: false };
+  let start = valid[0];
+  const truncated = monthDiff(start, current) > 23;
+  if (truncated) start = addMonthsKey(current, -23);
+  const points = [];
+  for (let m = start; m <= current; m = addMonthsKey(m, 1)) {
+    points.push({
+      key: m,
+      label: monthShortLabel(m),
+      fullLabel: monthLabel(m),
+      value: Math.round(byMonth[m] || 0),
+    });
+  }
+  return { points, truncated };
+}
+
+function lineChart(points) {
+  if (!points.length) {
+    return `<div class="chart-empty">Sin registros todavía. Cuando cargues socios o cobros vas a ver la evolución acá.</div>`;
+  }
+  const W = 720;
+  const H = 260;
+  const padL = 66;
+  const padR = 28;
+  const padT = 54;
+  const padB = 42;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxRaw = Math.max(1, ...points.map((p) => Number(p.value) || 0));
+  const mag = Math.pow(10, Math.floor(Math.log10(maxRaw)));
+  const norm = maxRaw / mag;
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+  const max = niceNorm * mag;
+  const n = points.length;
+  const baseY = padT + plotH;
+  const coords = points.map((p, i) => {
+    const x = n === 1 ? padL + plotW / 2 : padL + (plotW * i) / (n - 1);
+    const value = Number(p.value) || 0;
+    const y = padT + plotH - (Math.max(0, value) / max) * plotH;
+    return { ...p, x, y, value };
+  });
+  const linePath = coords
+    .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    .join(" ");
+  const areaPath = `${linePath} L${coords[n - 1].x.toFixed(1)},${baseY.toFixed(1)} L${coords[0].x.toFixed(1)},${baseY.toFixed(1)} Z`;
+
+  const grid = [0, 0.25, 0.5, 0.75, 1]
+    .map((frac) => {
+      const y = baseY - frac * plotH;
+      const label = frac === 0 ? "$0" : compactMoney(max * frac);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="lc-grid" /><text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="lc-axis">${esc(label)}</text>`;
+    })
+    .join("");
+
+  const step = n <= 8 ? 1 : Math.ceil(n / 8);
+  const labelIndexes = new Set();
+  for (let i = 0; i < n; i += step) labelIndexes.add(i);
+  labelIndexes.add(n - 1);
+  const xLabels = [...labelIndexes]
+    .sort((a, b) => a - b)
+    .map(
+      (i) =>
+        `<text x="${coords[i].x.toFixed(1)}" y="${H - 14}" text-anchor="middle" class="lc-axis">${esc(coords[i].label)}</text>`,
+    )
+    .join("");
+
+  const circles = coords
+    .map((c, i) => {
+      const isFirst = i === 0;
+      const isLast = i === n - 1;
+      const cls = isFirst && isLast ? "both" : isFirst ? "first" : isLast ? "last" : "mid";
+      const r = isFirst || isLast ? 6.5 : 4;
+      const suffix =
+        isFirst && isLast
+          ? " · primer registro y más actual"
+          : isFirst
+            ? " · primer registro"
+            : isLast
+              ? " · más actual"
+              : "";
+      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" class="lc-point ${cls}"><title>${esc(`${c.fullLabel}: ${money(c.value)}${suffix}`)}</title></circle>`;
+    })
+    .join("");
+
+  const first = coords[0];
+  const last = coords[n - 1];
+  const anchorFor = (c) => (c.x > W - padR - 62 ? "end" : c.x < padL + 62 ? "start" : "middle");
+  let tags = "";
+  if (n === 1) {
+    tags = `<text x="${first.x.toFixed(1)}" y="${Math.max(16, first.y - 34).toFixed(1)}" text-anchor="${anchorFor(first)}" class="lc-tag current">Primer registro · actual</text>
+      <text x="${first.x.toFixed(1)}" y="${Math.max(30, first.y - 20).toFixed(1)}" text-anchor="${anchorFor(first)}" class="lc-val">${esc(money(first.value))}</text>`;
+  } else {
+    const fy = Math.max(32, first.y - 22);
+    const ly = Math.max(32, last.y - 22);
+    tags = `<text x="${first.x.toFixed(1)}" y="${(fy - 13).toFixed(1)}" text-anchor="${anchorFor(first)}" class="lc-tag">Primer registro</text>
+      <text x="${first.x.toFixed(1)}" y="${fy.toFixed(1)}" text-anchor="${anchorFor(first)}" class="lc-val">${esc(money(first.value))}</text>
+      <text x="${last.x.toFixed(1)}" y="${(ly - 13).toFixed(1)}" text-anchor="${anchorFor(last)}" class="lc-tag current">Más actual</text>
+      <text x="${last.x.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchorFor(last)}" class="lc-val">${esc(money(last.value))}</text>`;
+  }
+
+  return `<div class="line-chart-wrap">
+    <svg class="line-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución mensual de cobros: primer registro y más actual" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="lcArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#ff2d2d" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="#ff2d2d" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      ${grid}
+      <path d="${areaPath}" class="lc-area" />
+      <path d="${linePath}" class="lc-line" />
+      ${xLabels}
+      ${circles}
+      ${tags}
+    </svg>
+  </div>`;
+}
+
+function lineChartCard() {
+  const { points, truncated } = monthlyRevenueEvolution();
+  const first = points[0];
+  const last = points[points.length - 1];
+  const change =
+    first && last && first.value > 0
+      ? Math.round(((last.value - first.value) / first.value) * 100)
+      : null;
+  const changeText =
+    change === null ? "" : ` · ${change >= 0 ? "+" : ""}${change}% vs. primer registro`;
+  return `<div class="card line-card">
+    <div class="card-head">
+      <div>
+        <h3>Evolución mensual de cobros</h3>
+        <span>${truncated ? "Últimos 24 meses · " : ""}Primer registro vs. más actual${esc(changeText)}</span>
+      </div>
+      <div class="chart-legend">
+        <span class="chart-chip"><i class="dot first"></i>Primer registro</span>
+        <span class="chart-chip"><i class="dot current"></i>Más actual</span>
+      </div>
+    </div>
+    ${
+      points.length
+        ? `<div class="chart-extremes">
+      <div class="extreme first"><small>PRIMER REGISTRO</small><strong>${esc(first.fullLabel)}</strong><span>${money(first.value)}</span></div>
+      <div class="extreme current"><small>MÁS ACTUAL</small><strong>${esc(last.fullLabel)}</strong><span>${money(last.value)}</span></div>
+    </div>`
+        : ""
+    }
+    ${lineChart(points)}
+  </div>`;
+}
+
+function monthlyReportCard() {
+  const current = todayISO().slice(0, 7);
+  return `<div class="card report-card">
+    <div class="card-head">
+      <div>
+        <h3>Resumen mensual en Excel</h3>
+        <span>Socios, cobros, asistencias y evaluaciones del mes en tablas listas para Excel.</span>
+      </div>
+    </div>
+    <div class="report-actions">
+      <div class="field">
+        <label>Mes del resumen</label>
+        <input class="input report-month" type="month" value="${current}" max="${current}" aria-label="Mes del resumen mensual" />
+      </div>
+      <button type="button" class="btn primary" data-action="download-report">Descargar Excel</button>
+    </div>
+  </div>`;
+}
+
+async function downloadMonthlyReport(month) {
+  const m = /^\d{4}-\d{2}$/.test(month || "") ? month : todayISO().slice(0, 7);
+  const res = await fetch(`/api/reports/monthly?month=${encodeURIComponent(m)}`, {
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    let message = "No se pudo descargar el resumen";
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch {
+      /* respuesta no JSON */
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `GYMCONTROL-resumen-${m}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
 function monthlyRevenue() {
   const paid = state.payments.filter((p) => p.status === "PAID");
   const byMonth = {};
@@ -910,7 +1149,9 @@ function adminDashboard() {
     heading("Panel general", `Buen día, ${state.user.name.split(" ")[0]}. 👋`, "Resumen operativo del gimnasio", '<button class="btn primary" data-page="access">⌁ Abrir recepción</button>') +
     `<div class="stats-grid">${stat("Socios habilitados", String(enabled), `${s.members?.total ?? 0} en total`, "♙", "positive")}${stat("Cobrado este mes", money(s.payments?.collectedThisMonth), `${s.payments?.collectedCount ?? 0} operaciones`, "↗", "positive")}${stat("Pendientes", money(s.payments?.pendingConfirmation), `${s.payments?.pendingCount ?? 0} pagos`, "◷", "warning")}${stat("Ingresos hoy", String(todayCount), "Registros de hoy", "✓", "positive")}</div>` +
     `<div class="grid-2"><div class="card"><div class="card-head"><h3>Facturación por mes</h3><span>Últimos 6 meses</span></div>${barChart(monthlyRevenue())}</div>${adminAlerts()}</div>` +
-    `<div class="grid-2" style="margin-top:17px"><div class="card"><div class="card-head"><h3>Asistencias por día de la semana</h3><span>Totales</span></div>${barChart(attendanceByWeekday())}</div><div class="card"><div class="card-head"><h3>Actividad reciente de cobros</h3><button class="link-btn" data-page="payments">Ver todo →</button></div>${recentPaymentsHtml()}</div></div>`
+    lineChartCard() +
+    `<div class="grid-2"><div class="card"><div class="card-head"><h3>Asistencias por día de la semana</h3><span>Totales</span></div>${barChart(attendanceByWeekday())}</div><div class="card"><div class="card-head"><h3>Actividad reciente de cobros</h3><button class="link-btn" data-page="payments">Ver todo →</button></div>${recentPaymentsHtml()}</div></div>` +
+    monthlyReportCard()
   );
 }
 
@@ -1167,7 +1408,8 @@ function statsPage() {
       <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
       <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
       ${isAdmin ? `<div class="card"><div class="card-head"><h3>Pagos por método</h3><span>Importe cobrado</span></div>${barChart(paymentsByMethod())}</div>` : ""}
-    </div>`
+    </div>` +
+    (isAdmin ? monthlyReportCard() : "")
   );
 }
 PAGES.stats = statsPage;
@@ -2219,6 +2461,25 @@ async function handleAction(action, id, data = null) {
         await api.del(`/api/announcements/${id}`);
         toast("Comunicado eliminado");
         await refresh();
+        return;
+      }
+      case "download-report": {
+        const monthInput = document.querySelector(".report-month");
+        const month = monthInput?.value || todayISO().slice(0, 7);
+        const btn = document.querySelector('[data-action="download-report"]');
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Generando…";
+        }
+        try {
+          await downloadMonthlyReport(month);
+          toast(`Resumen de ${monthLabel(month)} descargado`);
+        } finally {
+          if (btn && btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = "Descargar Excel";
+          }
+        }
         return;
       }
       case "history-clear":

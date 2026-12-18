@@ -2010,3 +2010,205 @@ body.reception-standalone #app {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Evolución mensual (gráfico de líneas) y resumen Excel ── */
+.line-card {
+  margin-bottom: 17px;
+}
+.line-card .card-head,
+.report-card .card-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.line-card .card-head > div:first-child,
+.report-card .card-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.line-card .card-head span,
+.report-card .card-head span {
+  font-size: 11.5px;
+}
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.chart-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chart-chip .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+.chart-chip .dot.first {
+  background: #ffffff;
+  border: 2px solid #bdbdbd;
+}
+.chart-chip .dot.current {
+  background: var(--lime);
+  box-shadow: 0 0 0 3px rgba(255, 45, 45, 0.2);
+}
+.chart-extremes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.extreme {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: #101010;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.extreme small {
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.8px;
+}
+.extreme strong {
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.extreme span {
+  font: 600 18px "Space Grotesk";
+  color: var(--text);
+}
+.extreme.first {
+  border-left: 3px solid #ffffff;
+}
+.extreme.current {
+  border-left: 3px solid var(--lime);
+}
+.extreme.current span {
+  color: var(--lime);
+}
+.line-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: linear-gradient(180deg, #101010, #0c0c0c);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 6px 4px;
+}
+.line-chart {
+  width: 100%;
+  min-width: 520px;
+  height: auto;
+  display: block;
+}
+.lc-grid {
+  stroke: #262626;
+  stroke-width: 1;
+}
+.lc-axis {
+  fill: #8a8a8a;
+  font-size: 10px;
+  font-family: "DM Sans", sans-serif;
+}
+.lc-area {
+  fill: url(#lcArea);
+}
+.lc-line {
+  fill: none;
+  stroke: var(--lime);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lc-point {
+  stroke-width: 2;
+}
+.lc-point.mid {
+  fill: #141414;
+  stroke: #ff6b6b;
+}
+.lc-point.first {
+  fill: #ffffff;
+  stroke: #ffffff;
+}
+.lc-point.last,
+.lc-point.both {
+  fill: var(--lime);
+  stroke: #ffffff;
+}
+.lc-tag {
+  fill: #d6d6d6;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: "DM Sans", sans-serif;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.lc-tag.current {
+  fill: #ff7777;
+}
+.lc-val {
+  fill: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: "Space Grotesk", sans-serif;
+}
+.chart-empty {
+  padding: 30px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  background: #101010;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+.report-card {
+  margin-bottom: 17px;
+}
+.report-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.report-actions .field {
+  margin: 0;
+  min-width: 190px;
+  flex: 0 1 220px;
+}
+.report-actions .btn {
+  height: 41px;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .chart-extremes {
+    grid-template-columns: 1fr;
+  }
+  .line-chart {
+    min-width: 480px;
+  }
+  .report-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .report-actions .field {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .report-actions .btn {
+    width: 100%;
+  }
+}
