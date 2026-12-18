@@ -59,8 +59,8 @@ button {
 .brand-mark {
   width: 38px;
   height: 38px;
-  border-radius: 10px;
-  background: #fff;
+  border-radius: 50%;
+  background: transparent;
   display: grid;
   place-items: center;
   overflow: hidden;

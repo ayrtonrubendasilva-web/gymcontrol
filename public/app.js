@@ -1395,15 +1395,10 @@ function statsPage() {
     ["Inactivos", s.members?.Inactivo ?? 0],
     ["Sin plan", s.members?.["Sin plan"] ?? 0],
   ];
-  const rolesDist = [
-    ["Socios", s.members?.total ?? 0],
-    ["Profesores", s.teachers ?? 0],
-  ];
   return (
     heading("Estadísticas", "Gráficos", "Distribuciones en gráficos de barras") +
     `<div class="grid-2">
       <div class="card"><div class="card-head"><h3>Estado de socios</h3><span>Distribución</span></div>${barChart(memberDist)}</div>
-      <div class="card"><div class="card-head"><h3>Socios vs Profesores</h3><span>Composición</span></div>${barChart(rolesDist)}</div>
       <div class="card"><div class="card-head"><h3>Facturación por mes</h3><span>Últimos 6 meses</span></div>${barChart(monthlyRevenue())}</div>
       <div class="card"><div class="card-head"><h3>Ingresos por hora</h3><span>Distribución</span></div>${barChart(attendanceByHour())}</div>
       <div class="card"><div class="card-head"><h3>Asistencias por día</h3><span>Día de la semana</span></div>${barChart(attendanceByWeekday())}</div>
