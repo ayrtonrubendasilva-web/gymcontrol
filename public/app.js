@@ -325,6 +325,7 @@ const state = {
   announcements: [],
   stats: null,
   myRoutine: null,
+  chartFilter: "12",
 };
 
 /* =================== Toast / Modal / Confirm ================== */
@@ -875,8 +876,35 @@ function barChart(items) {
 
 // ── Gráfico de líneas: evolución mensual de cobros ──────────
 // Destaca el primer registro y el más actual con colores, etiquetas y valores.
+// Cada mes tiene su barra de color y se puede filtrar por rango o por año.
+const MONTH_BAR_COLORS = [
+  "#ff2d2d",
+  "#ff7a45",
+  "#ffb020",
+  "#ffe14d",
+  "#b6e84a",
+  "#4ad66d",
+  "#2dd4bf",
+  "#38bdf8",
+  "#5b8cff",
+  "#8b5cf6",
+  "#d946ef",
+  "#ff5c8a",
+];
+const monthColor = (key) => {
+  const m = Number(String(key || "").slice(5, 7));
+  return MONTH_BAR_COLORS[(m >= 1 && m <= 12 ? m : 1) - 1];
+};
+const CHART_RANGES = [
+  ["6", "6 meses"],
+  ["12", "12 meses"],
+  ["24", "24 meses"],
+  ["all", "Todo"],
+];
+
 function monthlyRevenueEvolution() {
   const current = todayISO().slice(0, 7);
+  const currentYear = Number(current.slice(0, 4));
   const byMonth = {};
   const keys = [];
   state.payments.forEach((p) => {
@@ -893,20 +921,48 @@ function monthlyRevenueEvolution() {
   });
   Object.keys(byMonth).forEach((k) => keys.push(k));
   const valid = keys.filter((k) => k <= current).sort();
-  if (!valid.length) return { points: [], truncated: false };
-  let start = valid[0];
-  const truncated = monthDiff(start, current) > 23;
-  if (truncated) start = addMonthsKey(current, -23);
+  if (!valid.length) {
+    return { points: [], truncated: false, filter: state.chartFilter, years: [], subtitle: "" };
+  }
+  const earliest = valid[0];
+  const firstYear = Math.min(Number(earliest.slice(0, 4)), currentYear);
+  const years = [];
+  for (let y = currentYear; y >= firstYear; y -= 1) years.push(y);
+
+  const allowed = new Set([...CHART_RANGES.map(([v]) => v), ...years.map((y) => `year:${y}`)]);
+  const filter = allowed.has(state.chartFilter) ? state.chartFilter : "12";
+  state.chartFilter = filter;
+
+  let start;
+  let end;
+  let subtitle;
+  if (filter.startsWith("year:")) {
+    const y = Number(filter.slice(5));
+    start = `${y}-01`;
+    end = y === currentYear ? current : `${y}-12`;
+    subtitle = y === currentYear ? `Año ${y} · enero a la fecha` : `Año ${y} · enero a diciembre`;
+  } else if (filter === "all") {
+    start = earliest;
+    end = current;
+    subtitle = `Todo el historial · desde ${monthLabel(earliest)}`;
+  } else {
+    const months = Number(filter);
+    start = addMonthsKey(current, -(months - 1));
+    end = current;
+    subtitle = `Últimos ${months} meses`;
+  }
+  if (start > end) start = end;
   const points = [];
-  for (let m = start; m <= current; m = addMonthsKey(m, 1)) {
+  for (let m = start; m <= end; m = addMonthsKey(m, 1)) {
     points.push({
       key: m,
       label: monthShortLabel(m),
       fullLabel: monthLabel(m),
       value: Math.round(byMonth[m] || 0),
+      color: monthColor(m),
     });
   }
-  return { points, truncated };
+  return { points, truncated: false, filter, years, subtitle };
 }
 
 function lineChart(points) {
@@ -947,7 +1003,16 @@ function lineChart(points) {
     })
     .join("");
 
-  const step = n <= 8 ? 1 : Math.ceil(n / 8);
+  const barW = Math.max(5, Math.min(30, (plotW / n) * 0.54));
+  const bars = coords
+    .map((c) => {
+      if (c.value <= 0) return "";
+      const h = Math.max(2, baseY - c.y);
+      return `<rect x="${(c.x - barW / 2).toFixed(1)}" y="${(baseY - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2.5" class="lc-bar" fill="${c.color}"><title>${esc(`${c.fullLabel}: ${money(c.value)}`)}</title></rect>`;
+    })
+    .join("");
+
+  const step = n <= 12 ? 1 : Math.ceil(n / 8);
   const labelIndexes = new Set();
   for (let i = 0; i < n; i += step) labelIndexes.add(i);
   labelIndexes.add(n - 1);
@@ -955,7 +1020,7 @@ function lineChart(points) {
     .sort((a, b) => a - b)
     .map(
       (i) =>
-        `<text x="${coords[i].x.toFixed(1)}" y="${H - 14}" text-anchor="middle" class="lc-axis">${esc(coords[i].label)}</text>`,
+        `<text x="${coords[i].x.toFixed(1)}" y="${H - 14}" text-anchor="middle" class="lc-axis" style="fill:${coords[i].color}">${esc(coords[i].label)}</text>`,
     )
     .join("");
 
@@ -973,7 +1038,8 @@ function lineChart(points) {
             : isLast
               ? " · más actual"
               : "";
-      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" class="lc-point ${cls}"><title>${esc(`${c.fullLabel}: ${money(c.value)}${suffix}`)}</title></circle>`;
+      const style = cls === "mid" ? ` style="stroke:${c.color}"` : "";
+      return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r}" class="lc-point ${cls}"${style}><title>${esc(`${c.fullLabel}: ${money(c.value)}${suffix}`)}</title></circle>`;
     })
     .join("");
 
@@ -1003,6 +1069,7 @@ function lineChart(points) {
       </defs>
       ${grid}
       <path d="${areaPath}" class="lc-area" />
+      ${bars}
       <path d="${linePath}" class="lc-line" />
       ${xLabels}
       ${circles}
@@ -1012,7 +1079,7 @@ function lineChart(points) {
 }
 
 function lineChartCard() {
-  const { points, truncated } = monthlyRevenueEvolution();
+  const { points, filter, years, subtitle } = monthlyRevenueEvolution();
   const first = points[0];
   const last = points[points.length - 1];
   const change =
@@ -1021,15 +1088,37 @@ function lineChartCard() {
       : null;
   const changeText =
     change === null ? "" : ` · ${change >= 0 ? "+" : ""}${change}% vs. primer registro`;
+  const activeYear = filter.startsWith("year:") ? filter.slice(5) : "";
   return `<div class="card line-card">
     <div class="card-head">
       <div>
         <h3>Evolución mensual de cobros</h3>
-        <span>${truncated ? "Últimos 24 meses · " : ""}Primer registro vs. más actual${esc(changeText)}</span>
+        <span>${esc(subtitle)} · Primer registro vs. más actual${esc(changeText)}</span>
       </div>
       <div class="chart-legend">
+        <span class="chart-chip"><i class="dot bar"></i>Barra por mes</span>
         <span class="chart-chip"><i class="dot first"></i>Primer registro</span>
         <span class="chart-chip"><i class="dot current"></i>Más actual</span>
+      </div>
+    </div>
+    <div class="line-filters">
+      <div class="range-chips" role="group" aria-label="Filtrar evolución por meses">
+        ${CHART_RANGES.map(
+          ([value, label]) =>
+            `<button type="button" class="chip-btn ${filter === value ? "active" : ""}" data-chart-filter="${value}" aria-pressed="${filter === value}">${label}</button>`,
+        ).join("")}
+      </div>
+      <div class="field line-year-field">
+        <label for="line-year">Ver un año completo</label>
+        <select id="line-year" class="input line-year" aria-label="Filtrar evolución por año">
+          <option value="" ${activeYear ? "" : "selected"} disabled>Elegir año…</option>
+          ${years
+            .map(
+              (y) =>
+                `<option value="year:${y}" ${activeYear === String(y) ? "selected" : ""}>Año ${y} (enero–diciembre)</option>`,
+            )
+            .join("")}
+        </select>
       </div>
     </div>
     ${
@@ -2530,6 +2619,23 @@ function bindPage() {
     };
     paymentSearch.addEventListener("input", apply);
     document.getElementById("payment-status")?.addEventListener("change", apply);
+  }
+
+  // Filtro del gráfico de evolución mensual de cobros (rango o año completo).
+  const chartFilterBtns = document.querySelectorAll("[data-chart-filter]");
+  if (chartFilterBtns.length) {
+    chartFilterBtns.forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.chartFilter = btn.dataset.chartFilter;
+        render();
+      }),
+    );
+    document.querySelector(".line-year")?.addEventListener("change", (e) => {
+      if (e.target.value) {
+        state.chartFilter = e.target.value;
+        render();
+      }
+    });
   }
 
   // Pantalla de recepción: foco permanente, ENTER para consultar y resultado continuo.

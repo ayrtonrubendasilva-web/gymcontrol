@@ -2212,3 +2212,79 @@ body.reception-standalone #app {
     width: 100%;
   }
 }
+/* ── Filtros del gráfico de líneas y barras por mes ── */
+.chart-chip .dot.bar {
+  background: linear-gradient(90deg, #ff2d2d, #ffb020, #4ad66d, #38bdf8, #d946ef);
+  border-radius: 3px;
+  width: 14px;
+  height: 9px;
+}
+.line-filters {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 13px;
+}
+.range-chips {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.chip-btn {
+  border: 1px solid var(--line);
+  background: #101010;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 8px 13px;
+  font: 500 12px "DM Sans", sans-serif;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  white-space: nowrap;
+}
+.chip-btn:hover {
+  color: var(--text);
+  border-color: #444;
+}
+.chip-btn.active {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: #0a0a0a;
+  font-weight: 700;
+}
+.line-year-field {
+  margin: 0;
+  min-width: 190px;
+  flex: 0 1 230px;
+}
+.line-year-field label {
+  font-size: 10.5px;
+}
+.line-year-field .input {
+  height: 36px;
+  padding: 7px 11px;
+  font-size: 12px;
+}
+.lc-bar {
+  opacity: 0.58;
+  transition: opacity 0.15s;
+}
+.lc-bar:hover {
+  opacity: 0.9;
+}
+@media (max-width: 700px) {
+  .line-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .line-year-field {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .chip-btn {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+}
