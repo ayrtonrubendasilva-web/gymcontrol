@@ -45,6 +45,12 @@ enum AttendanceMethod {
   MANUAL
 }
 
+// ── Mantenimiento: marca tareas internas que se ejecutan una sola vez ──
+model AppMaintenance {
+  key       String   @id
+  createdAt DateTime @default(now())
+}
+
 // ── Usuario (socios, profesores y administradores) ──────────
 // El "usuario" de acceso es el celular; el PIN es secreto, se guarda hasheado
 // y es modificable (se fuerza su cambio en el primer ingreso).
